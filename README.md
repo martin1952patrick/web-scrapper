@@ -1,53 +1,94 @@
+# Public Listing Metadata Extractor (authorised sources only)
 
-# Profile Extractor (authorised sources only)
+A local Streamlit application for extracting a consistent set of non-sensitive metadata from multiple public listing/profile pages on one configured domain. It exports Excel and CSV.
 
-A small local Streamlit application for processing multiple profile URLs from one configured domain and exporting selected fields to Excel.
+## What it collects
+
+Each output row includes the source URL, UTC fetch time, extraction status, and these configurable fields:
+
+- Public display name
+- Listing badges (for example Premium, VIP, Verified, Featured)
+- General listing category
+- Sub-location / neighbourhood, estate / area, city / town / county, and country
+- General availability category
+- Languages listed
+- Public rating and review count
+- Photo count and whether a video is present (presence only; no media is downloaded)
+
+The extractor deliberately does **not** collect phone numbers, email addresses, personal demographics, ethnicity, intimate/body details, explicit service descriptions, profile images, or video files. Keep collection to the minimum necessary and use only data for which you have permission and a lawful basis.
 
 ## Important limitations
-- This is a configurable starter tool, not a universal scraper. Each website has a different HTML structure, so each site needs its own CSS-selector configuration.
-- Use only on websites and data for which you have permission and a lawful basis. Check the site's terms and obtain authorisation where required.
-- The app checks `robots.txt` and skips a page if access is disallowed or the robots file cannot be checked.
+
+- This is a configurable extractor, not a universal scraper. Each website has a different HTML structure, so each site needs its own CSS selectors.
+- Check the site's terms and obtain authorisation where required. Respect privacy laws and provide appropriate notice and correction/removal channels.
+- The app checks `robots.txt` for every page and skips a page if access is disallowed or the robots file cannot be checked.
 - It does not log in, bypass access controls, CAPTCHAs, paywalls, or rate limits.
-- Image downloading is off by default. Enable it only when you have permission to reproduce the images. Images are saved unchanged; watermarks are not removed.
-- Do not collect sensitive personal information. Provide a privacy notice and a way for people to correct or remove information where applicable.
-- Models.com has been identified in this conversation as restricting automated scraping. Do not use this tool on Models.com unless you obtain permission or an authorised feed/API.
+- It makes requests slowly (default 7 seconds between pages) and uses a descriptive user agent. Update the contact URL in `app.py` before real use.
+- The configured hostname must match every submitted URL exactly.
 
 ## Setup (Windows)
+
 1. Install Python 3.10 or newer.
-2. Extract this ZIP into a folder.
-3. Open Command Prompt in that folder.
-4. Run:
+2. Open Command Prompt in this folder.
+3. Run:
+
    ```bash
    py -m venv .venv
    .venv\Scripts\activate
    pip install -r requirements.txt
    streamlit run app.py
    ```
-5. The app opens in your browser at the local address shown by Streamlit.
 
 ## Configure a website
+
 1. Copy `configs/example_directory.json` and rename the copy, e.g. `my_site.json`.
 2. Set `domain` to the exact hostname, e.g. `directory.example`.
-3. Set CSS selectors for fields present on pages you are authorised to process:
-   - `fields`: map Excel column names to CSS selectors.
-   - `image_selector`: selector for an image element, if image downloading is authorised.
-4. Save the JSON file and restart the app.
+3. Set CSS selectors in `fields`. The supported keys are fixed; only configure the fields listed below.
+
+| Config key | Meaning | Multiple values |
+|---|---|---|
+| `display_name` | Public display name | First match |
+| `listing_badges` | Listing tier / public verification badges | Yes |
+| `general_category` | Broad, non-sensitive category | First match |
+| `sub_location` | Neighbourhood / sub-location | First match |
+| `estate_area` | Estate / area | First match |
+| `city_county` | City, town, or county | First match |
+| `country` | Country | First match |
+| `availability` | General availability categories | Yes |
+| `languages` | Languages listed | Yes |
+| `rating` | Public rating | First match |
+| `review_count` | Public review count | First match |
+| `photo_count` | Number of matching photo elements | Count |
+| `video_available` | Whether a matching video element exists | Yes/no |
 
 Example:
+
 ```json
 {
   "domain": "directory.example",
   "fields": {
-    "Name": "h1",
-    "Role": ".role",
-    "Description": ".bio"
-  },
-  "image_selector": ".main-photo img"
+    "display_name": "h1.profile-name",
+    "listing_badges": ".badge",
+    "general_category": ".listing-category",
+    "sub_location": ".profile-neighbourhood",
+    "estate_area": ".profile-area",
+    "city_county": ".profile-city",
+    "country": ".profile-country",
+    "availability": ".availability-tag",
+    "languages": ".language-tag",
+    "rating": ".rating-value",
+    "review_count": ".review-count",
+    "photo_count": ".gallery img",
+    "video_available": ".profile-video"
+  }
 }
 ```
 
-## Input file
-Upload CSV or Excel with a column named `URL`, or paste URLs one per line. All URLs in one run must belong to the selected domain.
+Use selectors for fields that are genuinely present and authorised on the target website. Leave unsupported selectors blank. Do not configure selectors to extract prohibited personal or intimate information.
 
-## Output
-The app creates an Excel workbook with one row per URL, source URL, extraction status, selected fields, image URL, and (if enabled) local image path.
+## Input and output
+
+- Upload CSV or Excel with a column named `URL`, or paste URLs one per line.
+- All URLs in a run must belong to the selected configured hostname.
+- Export results as Excel (`.xlsx`) or CSV (`.csv`).
+- Failed or disallowed pages remain in the output with an extraction status so the run is auditable.

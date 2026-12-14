@@ -1,157 +1,232 @@
-
-import json, time, re, io
+import io
+import json
+import time
+from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlparse, urljoin
-import requests
+from urllib.parse import urlparse
+from urllib.robotparser import RobotFileParser
+
 import pandas as pd
+import requests
 import streamlit as st
 from bs4 import BeautifulSoup
-from urllib.robotparser import RobotFileParser
 
 APP_DIR = Path(__file__).parent
 CONFIG_DIR = APP_DIR / "configs"
 OUTPUT_DIR = APP_DIR / "output"
-IMAGE_DIR = OUTPUT_DIR / "images"
 CONFIG_DIR.mkdir(exist_ok=True)
 OUTPUT_DIR.mkdir(exist_ok=True)
-IMAGE_DIR.mkdir(exist_ok=True)
 
-st.set_page_config(page_title="Profile Extractor", page_icon="📋", layout="wide")
-st.title("Profile Extractor")
-st.caption("Bulk extraction for websites and data sources you are authorised to access.")
+APP_VERSION = "2.0"
+USER_AGENT = "ProfileMetadataExtractor/2.0 (+https://example.com/contact; authorised research)"
+
+# Deliberately limited to non-sensitive public listing metadata. Do not add
+# contact details, personal demographics, intimate/explicit content, or media.
+FIELD_LABELS = {
+    "display_name": "Display name",
+    "listing_badges": "Listing badges (e.g. Premium, VIP, Verified)",
+    "general_category": "General listing category",
+    "sub_location": "Sub-location / neighbourhood",
+    "estate_area": "Estate / area",
+    "city_county": "City / town / county",
+    "country": "Country",
+    "availability": "General availability category",
+    "languages": "Languages listed",
+    "rating": "Public rating",
+    "review_count": "Review count",
+    "photo_count": "Photo count",
+    "video_available": "Video available (yes/no)",
+}
+MULTI_FIELDS = {"listing_badges", "availability", "languages"}
+
 
 def load_configs():
     configs = {}
-    for p in CONFIG_DIR.glob("*.json"):
+    for path in sorted(CONFIG_DIR.glob("*.json")):
         try:
-            configs[p.stem] = json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
-            pass
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("domain") and isinstance(data.get("fields"), dict):
+                configs[path.stem] = data
+        except (OSError, json.JSONDecodeError):
+            continue
     return configs
+
+
+def host_for(url):
+    return (urlparse(url).hostname or "").lower().rstrip(".")
+
 
 def robots_allowed(url, user_agent):
     parsed = urlparse(url)
     robots_url = f"{parsed.scheme}://{parsed.netloc}/robots.txt"
-    rp = RobotFileParser()
-    rp.set_url(robots_url)
     try:
-        rp.read()
-        return rp.can_fetch(user_agent, url), robots_url
-    except Exception:
-        # Fail closed when robots.txt cannot be checked.
+        response = requests.get(robots_url, headers={"User-Agent": user_agent}, timeout=10)
+        response.raise_for_status()
+        parser = RobotFileParser()
+        parser.set_url(robots_url)
+        parser.parse(response.text.splitlines())
+        return parser.can_fetch(user_agent, url), robots_url
+    except requests.RequestException:
+        # Fail closed if robots.txt cannot be checked.
         return False, robots_url
 
-def select_text(soup, selector):
+
+def extract_values(soup, selector):
     if not selector:
-        return ""
-    el = soup.select_one(selector)
-    return el.get_text(" ", strip=True) if el else ""
+        return []
+    try:
+        elements = soup.select(selector)
+    except Exception as exc:
+        raise ValueError(f"Invalid CSS selector '{selector}': {exc}") from exc
+    values = []
+    for element in elements:
+        value = element.get_text(" ", strip=True)
+        if value and value not in values:
+            values.append(value)
+    return values
 
-def safe_filename(value):
-    value = re.sub(r"[^A-Za-z0-9._-]+", "_", value or "profile")
-    return value[:80] or "profile"
 
-def extract_one(url, cfg, headers, download_images, delay):
-    allowed, robots_url = robots_allowed(url, headers.get("User-Agent", "*"))
+def extract_field(soup, key, selector):
+    values = extract_values(soup, selector)
+    if key in MULTI_FIELDS:
+        return " | ".join(values)
+    if key == "photo_count":
+        return len(soup.select(selector)) if selector else 0
+    if key == "video_available":
+        return bool(soup.select(selector)) if selector else False
+    return values[0] if values else ""
+
+
+def extract_one(url, config, session, delay):
+    allowed, robots_url = robots_allowed(url, USER_AGENT)
     if not allowed:
-        return {"Source URL": url, "Status": f"Skipped: robots.txt disallows or could not be checked ({robots_url})"}
+        return {
+            "Source URL": url,
+            "Fetched at (UTC)": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "Extraction status": f"Skipped: robots.txt disallows access or could not be checked ({robots_url})",
+        }
 
-    r = requests.get(url, headers=headers, timeout=20)
-    r.raise_for_status()
-    soup = BeautifulSoup(r.text, "html.parser")
+    response = session.get(url, timeout=20)
+    response.raise_for_status()
+    content_type = response.headers.get("Content-Type", "")
+    if "text/html" not in content_type.lower():
+        raise ValueError(f"Expected an HTML page, received: {content_type or 'unknown content type'}")
 
-    row = {"Source URL": url, "Status": "OK"}
-    for field, selector in cfg.get("fields", {}).items():
-        row[field] = select_text(soup, selector)
+    soup = BeautifulSoup(response.text, "html.parser")
+    row = {
+        "Source URL": url,
+        "Fetched at (UTC)": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "Extraction status": "OK",
+    }
+    configured_fields = config.get("fields", {})
+    for key, label in FIELD_LABELS.items():
+        selector = configured_fields.get(key, "")
+        row[label] = extract_field(soup, key, selector)
 
-    image_selector = cfg.get("image_selector", "")
-    image_el = soup.select_one(image_selector) if image_selector else None
-    image_url = ""
-    if image_el:
-        image_url = image_el.get("src") or image_el.get("data-src") or ""
-        if image_url:
-            image_url = urljoin(url, image_url)
-    row["Image URL"] = image_url
-    row["Downloaded image"] = ""
-
-    if download_images and image_url:
-        # Preserve the source image unchanged; no watermark removal or image alteration.
-        img_response = requests.get(image_url, headers=headers, timeout=20)
-        img_response.raise_for_status()
-        content_type = img_response.headers.get("Content-Type", "")
-        if not content_type.startswith("image/"):
-            raise ValueError("Image URL did not return an image.")
-        ext = Path(urlparse(image_url).path).suffix or ".jpg"
-        name = safe_filename(row.get("Name", "")) + "_" + str(abs(hash(url))) + ext
-        out_path = IMAGE_DIR / name
-        out_path.write_bytes(img_response.content)
-        row["Downloaded image"] = str(out_path.relative_to(APP_DIR))
     time.sleep(delay)
     return row
 
+
+st.set_page_config(page_title="Public Listing Metadata Extractor", page_icon="📋", layout="wide")
+st.title("Public Listing Metadata Extractor")
+st.caption("Collects a consistent set of non-sensitive metadata from websites you are authorised to access.")
+
 configs = load_configs()
 if not configs:
-    st.warning("No site configurations found. Add a JSON configuration in the configs folder; see README.md.")
+    st.warning("No valid site configurations found. Add a JSON file under the configs folder.")
     st.stop()
 
 site = st.selectbox("Choose website configuration", list(configs.keys()))
-cfg = configs[site]
-st.write("Configured domain:", cfg.get("domain", "Not specified"))
-st.info("Only use this tool where you have permission and a lawful basis to collect the information. Do not use it to collect sensitive personal data or bypass logins, paywalls, CAPTCHAs, rate limits, or access controls.")
+config = configs[site]
+configured_domain = str(config.get("domain", "")).lower().strip()
+st.write("Configured domain:", configured_domain)
 
-uploaded = st.file_uploader("Upload a CSV or Excel file containing a column named URL", type=["csv", "xlsx"])
-pasted = st.text_area("Or paste profile URLs (one per line)", height=130)
-download_images = st.checkbox("Download images only if I have permission to reproduce them (images are saved unchanged)", value=False)
-delay = st.slider("Delay between pages (seconds)", min_value=2, max_value=15, value=5)
+st.info(
+    "Use only sites and data for which you have permission and a lawful basis. "
+    "The extractor is intentionally limited to public listing metadata. It does not collect "
+    "phone numbers, email addresses, personal demographics, ethnicity, intimate/body details, "
+    "explicit service descriptions, or profile media. It does not log in or bypass CAPTCHAs, "
+    "paywalls, access controls, or rate limits. robots.txt is checked for every page."
+)
+
+with st.expander("Fields this extractor can collect", expanded=False):
+    st.write(", ".join(FIELD_LABELS.values()))
+
+uploaded = st.file_uploader("Upload a CSV or Excel file containing a URL column", type=["csv", "xlsx"])
+pasted = st.text_area("Or paste authorised profile/listing URLs (one per line)", height=130)
+delay = st.slider("Delay between pages (seconds)", min_value=3, max_value=20, value=7)
 run = st.button("Start extraction", type="primary")
 
 if run:
     urls = []
-    if uploaded:
-        if uploaded.name.lower().endswith(".csv"):
-            df_in = pd.read_csv(uploaded)
-        else:
-            df_in = pd.read_excel(uploaded)
-        if "URL" not in df_in.columns:
-            st.error("Input file must contain a column named URL.")
-            st.stop()
-        urls.extend(df_in["URL"].dropna().astype(str).tolist())
-    urls.extend([x.strip() for x in pasted.splitlines() if x.strip()])
+    try:
+        if uploaded:
+            input_df = pd.read_csv(uploaded) if uploaded.name.lower().endswith(".csv") else pd.read_excel(uploaded)
+            url_column = next((col for col in input_df.columns if str(col).strip().lower() == "url"), None)
+            if url_column is None:
+                st.error("Input file must contain a column named URL.")
+                st.stop()
+            urls.extend(input_df[url_column].dropna().astype(str).tolist())
+    except Exception as exc:
+        st.error(f"Could not read the uploaded file: {exc}")
+        st.stop()
+
+    urls.extend(line.strip() for line in pasted.splitlines() if line.strip())
     urls = list(dict.fromkeys(urls))
     if not urls:
         st.error("Upload a URL file or paste at least one URL.")
         st.stop()
 
-    domain = cfg.get("domain", "").lower().replace("https://", "").replace("http://", "").strip("/")
-    bad = [u for u in urls if urlparse(u).netloc.lower() != domain]
-    if bad:
-        st.error(f"{len(bad)} URL(s) do not match the configured domain ({domain}). Use the correct configuration.")
+    expected_host = configured_domain.removeprefix("https://").removeprefix("http://").split("/")[0].lower()
+    invalid = [url for url in urls if urlparse(url).scheme not in {"http", "https"} or host_for(url) != expected_host]
+    if invalid:
+        st.error(f"{len(invalid)} URL(s) do not match the configured host ({expected_host}). Check the URLs and site configuration.")
         st.stop()
 
-    headers = {"User-Agent": "ProfileExtractor/1.0 (authorised research; contact: replace-with-your-email)"}
+    session = requests.Session()
+    session.headers.update({"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"})
     results = []
     progress = st.progress(0)
     status = st.empty()
-    for i, url in enumerate(urls, 1):
-        status.write(f"Processing {i}/{len(urls)}: {url}")
+    for index, url in enumerate(urls, start=1):
+        status.write(f"Processing {index}/{len(urls)}")
         try:
-            results.append(extract_one(url, cfg, headers, download_images, delay))
-        except Exception as e:
-            results.append({"Source URL": url, "Status": f"Error: {type(e).__name__}: {e}"})
-        progress.progress(i / len(urls))
+            results.append(extract_one(url, config, session, delay))
+        except Exception as exc:
+            results.append({
+                "Source URL": url,
+                "Fetched at (UTC)": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "Extraction status": f"Error: {type(exc).__name__}: {exc}",
+            })
+        progress.progress(index / len(urls))
 
-    out_df = pd.DataFrame(results)
-    output = io.BytesIO()
-    with pd.ExcelWriter(output, engine="openpyxl") as writer:
-        out_df.to_excel(writer, index=False, sheet_name="Profiles")
-        ws = writer.sheets["Profiles"]
-        ws.freeze_panes = "A2"
-        ws.auto_filter.ref = ws.dimensions
-        for col in ws.columns:
-            max_len = min(max(len(str(c.value or "")) for c in col) + 2, 55)
-            ws.column_dimensions[col[0].column_letter].width = max_len
-    output.seek(0)
-    st.success(f"Finished. Processed {len(urls)} URL(s).")
-    st.download_button("Download Excel results", data=output, file_name=f"{site}_profiles.xlsx",
-                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    st.dataframe(out_df, use_container_width=True)
+    output_df = pd.DataFrame(results)
+    excel_buffer = io.BytesIO()
+    with pd.ExcelWriter(excel_buffer, engine="openpyxl") as writer:
+        output_df.to_excel(writer, index=False, sheet_name="Listings")
+        worksheet = writer.sheets["Listings"]
+        worksheet.freeze_panes = "A2"
+        worksheet.auto_filter.ref = worksheet.dimensions
+        for column in worksheet.columns:
+            width = min(max(len(str(cell.value or "")) for cell in column) + 2, 55)
+            worksheet.column_dimensions[column[0].column_letter].width = width
+    excel_buffer.seek(0)
+
+    csv_data = output_df.to_csv(index=False).encode("utf-8-sig")
+    st.success(f"Finished processing {len(urls)} URL(s).")
+    left, right = st.columns(2)
+    with left:
+        st.download_button(
+            "Download Excel workbook",
+            data=excel_buffer,
+            file_name=f"{site}_listing_metadata.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+    with right:
+        st.download_button(
+            "Download CSV",
+            data=csv_data,
+            file_name=f"{site}_listing_metadata.csv",
+            mime="text/csv",
+        )
+    st.dataframe(output_df, use_container_width=True)

@@ -1,10 +1,18 @@
 {
   "domain": "example.com",
   "fields": {
-    "Name": "h1.profile-name",
-    "Role": ".profile-role",
-    "Description": ".profile-description",
-    "Location": ".profile-location"
-  },
-  "image_selector": "img.profile-image"
+    "display_name": "h1.profile-name",
+    "listing_badges": ".profile-badge",
+    "general_category": ".profile-category",
+    "sub_location": ".profile-sub-location",
+    "estate_area": ".profile-area",
+    "city_county": ".profile-city",
+    "country": ".profile-country",
+    "availability": ".availability-tag",
+    "languages": ".language-tag",
+    "rating": ".rating-value",
+    "review_count": ".review-count",
+    "photo_count": ".profile-gallery img",
+    "video_available": ".profile-video"
+  }
 }
