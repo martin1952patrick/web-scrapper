@@ -34,7 +34,7 @@ The extractor deliberately does **not** collect phone numbers, email addresses, 
 
    ```bash
    py -m venv .venv
-   .venv\\Scripts\\activate
+   .venv\Scripts\activate
    pip install -r requirements.txt
    streamlit run app.py
    ```
