@@ -1,0 +1,10 @@
+{
+  "domain": "example.com",
+  "fields": {
+    "Name": "h1.profile-name",
+    "Role": ".profile-role",
+    "Description": ".profile-description",
+    "Location": ".profile-location"
+  },
+  "image_selector": "img.profile-image"
+}
