@@ -20,8 +20,9 @@ OUTPUT_DIR.mkdir(exist_ok=True)
 APP_VERSION = "2.0"
 USER_AGENT = "ProfileMetadataExtractor/2.0 (+https://example.com/contact; authorised research)"
 
-# Deliberately limited to non-sensitive public listing metadata. Do not add
-# contact details, personal demographics, intimate/explicit content, or media.
+# Collects public listing metadata and phone numbers only where the page
+# explicitly identifies the number as a business/office/company contact.
+# Do not harvest phone numbers from individual/personal profile contact fields.
 FIELD_LABELS = {
     "display_name": "Display name",
     "listing_badges": "Listing badges (e.g. Premium, VIP, Verified)",
@@ -33,12 +34,13 @@ FIELD_LABELS = {
     "availability": "General availability category",
     "languages": "Languages listed",
     "services": "Services / offerings listed",
+    "business_phone": "Public business phone",
     "rating": "Public rating",
     "review_count": "Review count",
     "photo_count": "Photo count",
     "video_available": "Video available (yes/no)",
 }
-MULTI_FIELDS = {"listing_badges", "availability", "languages", "services"}
+MULTI_FIELDS = {"listing_badges", "availability", "languages", "services", "business_phone"}
 
 
 def load_configs():
@@ -87,8 +89,50 @@ def extract_values(soup, selector):
     return values
 
 
+def extract_business_phones(soup, selector):
+    """Extract only numbers with explicit business/office contact labelling."""
+    if not selector:
+        return []
+    try:
+        elements = soup.select(selector)
+    except Exception as exc:
+        raise ValueError(f"Invalid CSS selector '{selector}': {exc}") from exc
+
+    values = []
+    business_terms = ("business", "office", "company", "store", "shop", "branch")
+    for element in elements:
+        context_parts = []
+        current = element
+        # Check the selected element and nearby semantic labels, not the whole page.
+        for _ in range(3):
+            if current is None:
+                break
+            context_parts.extend([
+                str(current.get("aria-label", "")),
+                str(current.get("title", "")),
+                str(current.get("data-label", "")),
+                " ".join(current.get("class", [])) if current.get("class") else "",
+            ])
+            if current.name == "label":
+                context_parts.append(current.get_text(" ", strip=True))
+            current = current.parent
+
+        context = " ".join(context_parts).lower()
+        if not any(term in context for term in business_terms):
+            continue
+
+        value = element.get_text(" ", strip=True)
+        if not value:
+            href = element.get("href", "")
+            if href.lower().startswith("tel:"):
+                value = href[4:].strip()
+        if value and value not in values:
+            values.append(value)
+    return values
+
+
 def extract_field(soup, key, selector):
-    values = extract_values(soup, selector)
+    values = extract_business_phones(soup, selector) if key == "business_phone" else extract_values(soup, selector)
     if key in MULTI_FIELDS:
         return " | ".join(values)
     if key == "photo_count":
@@ -144,9 +188,10 @@ st.write("Configured domain:", configured_domain)
 
 st.info(
     "Use only sites and data for which you have permission and a lawful basis. "
-    "The extractor is intentionally limited to public listing metadata. It does not collect "
-    "phone numbers, email addresses, personal demographics, ethnicity, intimate/body details, "
-    "explicit service descriptions, or profile media. It does not log in or bypass CAPTCHAs, "
+    "The extractor collects public listing metadata and explicitly labelled business/office phone "
+    "numbers only. It does not harvest phone numbers from individual/personal profile contact fields, "
+    "email addresses, personal demographics, ethnicity, intimate/body details, explicit service "
+    "descriptions, or profile media. It does not log in or bypass CAPTCHAs, "
     "paywalls, access controls, or rate limits. robots.txt is checked for every page."
 )
 
