@@ -13,6 +13,7 @@
     "rating": ".rating-value",
     "review_count": ".review-count",
     "photo_count": ".profile-gallery img",
-    "video_available": ".profile-video"
+    "video_available": ".profile-video",
+    "services": ".service-tag"
   }
 }
