@@ -32,12 +32,13 @@ FIELD_LABELS = {
     "country": "Country",
     "availability": "General availability category",
     "languages": "Languages listed",
+    "services": "Services / offerings listed",
     "rating": "Public rating",
     "review_count": "Review count",
     "photo_count": "Photo count",
     "video_available": "Video available (yes/no)",
 }
-MULTI_FIELDS = {"listing_badges", "availability", "languages"}
+MULTI_FIELDS = {"listing_badges", "availability", "languages", "services"}
 
 
 def load_configs():
