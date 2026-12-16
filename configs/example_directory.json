@@ -14,6 +14,7 @@
     "review_count": ".review-count",
     "photo_count": ".profile-gallery img",
     "video_available": ".profile-video",
-    "services": ".service-tag"
+    "services": ".service-tag",
+    "business_phone": ".business-phone"
   }
 }
