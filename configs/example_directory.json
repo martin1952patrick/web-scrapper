@@ -1,20 +1,18 @@
 {
   "domain": "example.com",
+  "render_js": false,
   "fields": {
-    "display_name": "h1.profile-name",
-    "listing_badges": ".profile-badge",
-    "general_category": ".profile-category",
-    "sub_location": ".profile-sub-location",
-    "estate_area": ".profile-area",
-    "city_county": ".profile-city",
-    "country": ".profile-country",
-    "availability": ".availability-tag",
-    "languages": ".language-tag",
-    "rating": ".rating-value",
-    "review_count": ".review-count",
-    "photo_count": ".profile-gallery img",
-    "video_available": ".profile-video",
-    "services": ".service-tag",
-    "business_phone": ".business-phone"
+    "business_name": ["h1", "[itemprop='name']", ".business-name", ".listing-name"],
+    "category": ["[itemprop='category']", ".business-category", ".category"],
+    "address": ["[itemprop='streetAddress']", "address", ".business-address"],
+    "locality": ["[itemprop='addressLocality']", ".locality", ".city"],
+    "region": ["[itemprop='addressRegion']", ".region", ".county"],
+    "country": ["[itemprop='addressCountry']", ".country"],
+    "business_phone": [".business-phone", ".office-phone", "[aria-label*='business phone' i]"],
+    "rating": ["[itemprop='ratingValue']", ".rating-value"],
+    "review_count": ["[itemprop='reviewCount']", "[itemprop='ratingCount']", ".review-count"],
+    "opening_hours": ["[itemprop='openingHours']", ".opening-hours"],
+    "photo_count": [".business-gallery img", ".listing-gallery img"],
+    "video_available": ["video", "iframe[src*='youtube']", "iframe[src*='vimeo']"]
   }
 }
