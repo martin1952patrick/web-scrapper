@@ -10,11 +10,12 @@ A Streamlit application for discovering and extracting profile records from webs
 - Reports attempted/fetched pages, links examined, regex matches, automatic matches, robots/access skips, and fetch errors separately.
 - Deduplicates profile URLs and processes up to 200 profiles per run.
 - Per-website JSON configurations for discovery patterns and CSS selectors.
-- Exports every profile using the same fixed 18-column master schema: source URL, UTC fetch time, extraction status, display name, listing badges, category, neighbourhood, estate/area, city/town/county, country, availability, languages, services, public business phone, rating, review count, photo count, and video availability.
+- Exports each profile with the agreed 18 data fields plus a 19th **Photos** column (Excel column S) for that profile's primary image.
+- Extracts at most one valid mobile number from explicit public contact fields per profile. It validates the number and mobile line type, normalizes it to international E.164 format, and excludes landlines, ambiguous fixed/mobile ranges, and duplicate numbers on the same page. Local numbers use the profile country or the configurable default phone region (KE by default).
 - Downloads images found in configured profile-gallery selectors, subject to robots.txt and image validation.
-- Embeds downloaded photos as actual images in a dedicated **Photos** worksheet, alongside each photo's profile URL and image URL. The **Profiles** worksheet remains exactly 18 columns wide.
-- Limits photo downloads to 10 images per profile, 2 MB per image, and 25 MB total per workbook to keep Excel files manageable.
-- CSV export contains the 18-column profile table; embedded binary images are included in the Excel workbook.
+- Embeds each profile's first successfully downloaded gallery image in column S on the same profile row. Other downloaded gallery photos are embedded in the dedicated **Photos** worksheet with their source profile URL and image URL.
+- Limits photo downloads to 10 images per profile, 2 MB per image, and 25 MB total across the entire workbook.
+- CSV export contains the same 19-column structure; its Photos column is blank because CSV cannot contain embedded images. The Excel workbook contains the actual photographs.
 - Reports directory pages explored, profile URLs discovered, profiles processed, and errors separately.
 - Checks robots.txt and does not bypass logins, CAPTCHAs, paywalls, or access controls.
 
@@ -75,8 +76,11 @@ The **Profiles** worksheet and CSV use this exact column order:
 16. Review count
 17. Photo count
 18. Video available (yes/no)
+19. Photos (Excel column S; the profile's primary image is embedded in the same row)
 
-Downloaded gallery images are embedded in the Excel workbook's separate **Photos** worksheet. Each photo row includes the source profile URL and original image URL. CSV cannot contain embedded image data, so use the Excel report when photos are required.
+The first successfully downloaded image from the configured profile-gallery selectors is embedded in column S for that profile. Additional gallery images are embedded in the separate **Photos** worksheet, each with its source profile URL and original image URL. CSV cannot contain embedded image data.
+
+The phone field contains no more than one validated mobile number per profile, formatted in E.164 form. The scraper excludes landlines and ambiguous fixed/mobile classifications. Set **Default phone country (ISO code)** in the selector expander for local numbers when a profile does not identify its country; the default is KE.
 
 Field selectors are CSS selectors, one per line. The first selector that returns a value is used. Configure the **Photo gallery image selectors** to target the listing's own gallery rather than avatars, logos, or unrelated page images. Photo downloads follow robots.txt, accept only valid image responses, and are bounded by per-image, per-profile, and per-workbook limits.
 
