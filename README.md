@@ -1,19 +1,17 @@
-# Business Directory Metadata Extractor
+# Website Profile Research Scraper
 
-A Streamlit app for extracting public business/organisation directory metadata from pages you are authorised to access.
+A Streamlit application for discovering and extracting profile records from websites that you own or are explicitly authorised to process, with the required consent for personal information.
 
 ## Features
 
-- CSV and Excel input, plus pasted URLs.
-- Maximum 200 unique URLs per run.
-- Domain validation against the selected configuration.
-- robots.txt check per origin, cached during each run; inaccessible/unclear robots policy fails closed.
-- HTTP retries and clear fetch/extraction diagnostics.
-- Optional JavaScript-rendering fallback with Playwright.
-- JSON-LD extraction limited to recognised business/organisation schema types.
-- Configurable CSS selectors with generic fallbacks.
-- Separate fetch method, extraction status, populated-field count and per-field indicators.
-- CSV, Excel and field-report CSV exports.
+- Start from a homepage or directory URL; no need to paste every profile URL.
+- Follows same-domain directory/category links and pagination, with configurable profile URL matching.
+- Deduplicates profile URLs and processes up to 200 profiles per run.
+- Per-website JSON configurations for discovery patterns and CSS selectors.
+- Extracts display name, category, location, description, services, phone, languages, rating, review count, photo count, and video availability.
+- Reports directory pages explored, profile URLs discovered, profiles processed, missing fields, and errors separately.
+- CSV and Excel exports, including a discovery diagnostics sheet.
+- Checks robots.txt and does not bypass logins, CAPTCHAs, paywalls, or access controls.
 
 ## Install and run
 
@@ -28,38 +26,33 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-## Optional JavaScript rendering
+## First run
 
-Install Playwright and its Chromium browser:
+1. Select **Add / edit website**.
+2. Enter a configuration name and the website hostname.
+3. Enter a homepage or directory URL.
+4. Set the **Profile URL pattern** so it matches individual profile URLs on that website. For example, if individual profile pages use `/profile/`, use `/profile/`; if they use `/listing/`, use `/listing/`.
+5. Expand **Discovery and extraction selectors** and adjust the CSS selectors to match the website's directory links and profile-page fields.
+6. Save the configuration. It will be available in the saved website list next time.
+7. Confirm that you own the site or have written authorisation and the required consent, then click **Discover and extract profiles**.
 
-```bash
-pip install playwright
-playwright install chromium
-```
+## Discovery behaviour
 
-Then enable **JavaScript rendering fallback** in the app. The browser fallback is used only after normal HTTP fetching fails. It does not bypass logins, CAPTCHAs, paywalls, access controls, or robots.txt restrictions.
+- Only same-host HTTP/HTTPS links are followed.
+- Profile links are identified by the configured regular expression against the URL path.
+- Directory/category/search links and pagination links are explored up to the configured page limit and crawl depth.
+- Duplicate profile URLs are removed.
+- A run is capped at 200 profile URLs.
+- If zero profiles are found, review the URL pattern and directory-link selectors. The discovery diagnostics show pages that could not be processed.
 
-## Site configuration
+The generic defaults are starting points, not guaranteed selectors for every website. Each site has a different HTML structure, so tune its saved configuration and test a small run before processing the full 200.
 
-Create a JSON file in `configs/`, based on `configs/example_directory.json`.
+## Output fields
 
-- `domain` must be the exact hostname for the target site.
-- `fields` maps output fields to one or more CSS selectors.
-- A selector can be a string or a list of strings. The first selector returning a value is used.
-- Generic fallback selectors and recognised business/organisation JSON-LD are also checked.
+Display name, category, location, description, services, phone, languages, rating, review count, photo count, and video availability.
 
-The committed example uses `example.com` as a placeholder. Replace it with a domain you are authorised to access and validate selectors against its public business pages.
+Field selectors are CSS selectors, one per line. The first selector that returns a value is used. For phone extraction, configure selectors that target the site's explicit contact field rather than a general page text container.
 
-## Output status meanings
+## Privacy and access
 
-- **OK**: all supported fields were populated.
-- **Partial**: at least one supported field was populated, but some were empty.
-- **No listing data extracted**: the page fetched, but no supported business/organisation fields matched.
-- **Skipped - robots policy**: robots.txt disallowed the URL or could not be checked.
-- **Fetch/extraction error**: the request or parsing failed. The diagnostic column contains the reason.
-
-A successful HTTP response is not treated as a successful extraction.
-
-## Data scope
-
-This application is for business and organisation directory information. It does not collect individual personal-profile phone numbers, personal demographics, intimate details, or profile-level service descriptions. Phone numbers are included only when clearly identified as a business/office/company contact or supplied in recognised business JSON-LD. It does not attempt to evade site restrictions.
+Use only websites and records you own or are explicitly authorised to process, with documented consent where personal information is involved. You are responsible for applicable privacy laws, retention, and the website's terms. The scraper respects robots.txt and does not attempt to evade access restrictions.
