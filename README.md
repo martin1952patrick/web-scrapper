@@ -10,9 +10,12 @@ A Streamlit application for discovering and extracting profile records from webs
 - Reports attempted/fetched pages, links examined, regex matches, automatic matches, robots/access skips, and fetch errors separately.
 - Deduplicates profile URLs and processes up to 200 profiles per run.
 - Per-website JSON configurations for discovery patterns and CSS selectors.
-- Extracts display name, category, location, description, services, phone, languages, rating, review count, photo count, and video availability.
-- Reports directory pages explored, profile URLs discovered, profiles processed, missing fields, and errors separately.
-- CSV and Excel exports, including a discovery diagnostics sheet.
+- Exports every profile using the same fixed 18-column master schema: source URL, UTC fetch time, extraction status, display name, listing badges, category, neighbourhood, estate/area, city/town/county, country, availability, languages, services, public business phone, rating, review count, photo count, and video availability.
+- Downloads images found in configured profile-gallery selectors, subject to robots.txt and image validation.
+- Embeds downloaded photos as actual images in a dedicated **Photos** worksheet, alongside each photo's profile URL and image URL. The **Profiles** worksheet remains exactly 18 columns wide.
+- Limits photo downloads to 10 images per profile, 2 MB per image, and 25 MB total per workbook to keep Excel files manageable.
+- CSV export contains the 18-column profile table; embedded binary images are included in the Excel workbook.
+- Reports directory pages explored, profile URLs discovered, profiles processed, and errors separately.
 - Checks robots.txt and does not bypass logins, CAPTCHAs, paywalls, or access controls.
 
 ## Install and run
@@ -50,11 +53,32 @@ streamlit run app.py
 
 Automatic discovery supports varied URL patterns, but no crawler can guarantee discovery on every site: JavaScript-only navigation and inaccessible pages require an authorised browser-based workflow. Test a small run and review the discovery report before processing the full 200.
 
-## Output fields
+## Output schema and photos
 
-Display name, category, location, description, services, phone, languages, rating, review count, photo count, and video availability.
+The **Profiles** worksheet and CSV use this exact column order:
 
-Field selectors are CSS selectors, one per line. The first selector that returns a value is used. For phone extraction, configure selectors that target the site's explicit contact field rather than a general page text container.
+1. Source URL
+2. Fetched at (UTC)
+3. Extraction status
+4. Display name
+5. Listing badges
+6. General listing category
+7. Sub-location / neighbourhood
+8. Estate / area
+9. City / town / county
+10. Country
+11. General availability category
+12. Languages listed
+13. Services / offerings listed
+14. Public business phone
+15. Public rating
+16. Review count
+17. Photo count
+18. Video available (yes/no)
+
+Downloaded gallery images are embedded in the Excel workbook's separate **Photos** worksheet. Each photo row includes the source profile URL and original image URL. CSV cannot contain embedded image data, so use the Excel report when photos are required.
+
+Field selectors are CSS selectors, one per line. The first selector that returns a value is used. Configure the **Photo gallery image selectors** to target the listing's own gallery rather than avatars, logos, or unrelated page images. Photo downloads follow robots.txt, accept only valid image responses, and are bounded by per-image, per-profile, and per-workbook limits.
 
 ## Privacy and access
 
