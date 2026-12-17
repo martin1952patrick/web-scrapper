@@ -15,7 +15,7 @@ A Streamlit application for discovering and extracting profile records from webs
 - Downloads images found in configured profile-gallery selectors, subject to robots.txt and image validation.
 - Embeds each profile's first successfully downloaded gallery image in column S on the same profile row. Other downloaded gallery photos are embedded in the dedicated **Photos** worksheet with their source profile URL and image URL.
 - Limits photo downloads to 10 images per profile, 2 MB per image, and 25 MB total across the entire workbook.
-- CSV export contains the 18-column profile table; embedded binary images are included in the Excel workbook.
+- CSV export contains the same 19-column structure; its Photos column is blank because CSV cannot contain embedded images. The Excel workbook contains the actual photographs.
 - Reports directory pages explored, profile URLs discovered, profiles processed, and errors separately.
 - Checks robots.txt and does not bypass logins, CAPTCHAs, paywalls, or access controls.
 
