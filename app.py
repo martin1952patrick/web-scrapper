@@ -185,10 +185,14 @@ def robots_parser_for(url, cache, session):
         robots_url = f"{origin}/robots.txt"
         try:
             response = session.get(robots_url, timeout=10)
-            response.raise_for_status()
             parser = RobotFileParser()
             parser.set_url(robots_url)
-            parser.parse(response.text.splitlines())
+            if response.status_code == 404:
+                # No robots.txt file means there are no published crawl rules.
+                parser.parse([])
+            else:
+                response.raise_for_status()
+                parser.parse(response.text.splitlines())
             cache[origin] = parser
         except requests.RequestException as exc:
             cache[origin] = str(exc)
@@ -218,7 +222,7 @@ def normalize_link(href, base, domain):
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or host_for(url) != domain:
         return ""
-    if parsed.path.lower().endswith((".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".pdf", ".zip", ".mp4", ".webm")):
+    if parsed.path.lower().endswith((".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".pdf", ".zip", ".mp4", ".webm", ".css", ".js", ".xml", ".json", ".woff", ".woff2", ".ttf", ".ico")):
         return ""
     return url.rstrip("/") + ("/" if parsed.path.endswith("/") else "")
 
@@ -351,6 +355,10 @@ def discover_urls(start_url, config, session, robots_cache, max_profiles, max_pa
                 if len(discovered) >= max_profiles:
                     break
 
+            if is_candidate:
+                # Profile URLs are collected for extraction, not consumed from the
+                # limited directory-page crawl budget.
+                continue
             if link in queued or link in attempted or depth >= 5 or _is_utility_path(urlparse(link).path):
                 continue
             label = _anchor_context(node)
