@@ -167,10 +167,8 @@ def extract_profile(url, html, config, fetch_method):
         if not vals:
             missing.append(label)
 
-    populated = sum(
-        1 for label in FIELD_LABELS.values()
-        if (result.get(label) is not None and str(result.get(label)).strip() not in {"", "0", "False"})
-    )
+    # Photo count 0 and video_available False are valid observations, not missing data.
+    populated = len(FIELD_LABELS) - len(missing)
     total = len(FIELD_LABELS)
     result["Fields populated"] = f"{populated}/{total}"
     result["Missing fields"] = ", ".join(missing)
@@ -427,7 +425,7 @@ if run:
         st.dataframe(output, use_container_width=True)
         field_summary = []
         for label in FIELD_LABELS.values():
-            present = int(output[label].apply(lambda v: pd.notna(v) and str(v).strip() not in {"", "0", "False"}).sum())
+            present = int(output[label].apply(lambda v: pd.notna(v) and (label in {"Photo count", "Video available"} or str(v).strip() != "")).sum())
             field_summary.append({"Field": label, "Records populated": present, "Records missing": len(output) - present})
         st.subheader("Field completeness")
         st.dataframe(pd.DataFrame(field_summary), use_container_width=True)
