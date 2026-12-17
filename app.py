@@ -286,6 +286,9 @@ def render_html(url, session, use_browser):
             if "text/html" not in ctype:
                 raise ValueError(f"Expected HTML; server returned {ctype or 'unknown content type'}")
             return response.text, "requests"
+        except requests.HTTPError:
+            # Do not retry denied, missing, or rate-limited pages in a browser.
+            raise
         except requests.RequestException as exc:
             last_error = exc
             if attempt < RETRIES:
@@ -309,6 +312,14 @@ def render_html(url, session, use_browser):
     raise last_error
 
 
+def field_has_value(label, value):
+    if value is None:
+        return False
+    if label in {"Photo count", "Video available"}:
+        return True
+    return str(value).strip() != ""
+
+
 def extract_one(url, config, session, robots_cache, delay, use_browser):
     allowed, robots_url, robots_error = robots_allowed(url, USER_AGENT, robots_cache)
     if not allowed:
@@ -320,7 +331,7 @@ def extract_one(url, config, session, robots_cache, delay, use_browser):
     html, method = render_html(url, session, use_browser)
     soup = BeautifulSoup(html, "html.parser")
     values = extract_page(soup, config)
-    populated = sum(v not in ("", None, 0, False) for v in values.values())
+    populated = sum(field_has_value(label, value) for label, value in values.items())
     total = len(values)
     if populated == total:
         status = "OK"
@@ -449,8 +460,8 @@ if run:
     populated_cols = [c for c in FIELDS.values() if c in output.columns]
     summary = pd.DataFrame({
         "Field": populated_cols,
-        "Records populated": [int(output[c].apply(lambda v: v not in ("", None, 0, False) and not pd.isna(v)).sum()) for c in populated_cols],
-        "Records empty": [int(output[c].apply(lambda v: v in ("", None, 0, False) or pd.isna(v)).sum()) for c in populated_cols],
+        "Records populated": [int(output[c].apply(lambda v: field_has_value(c, v) and not pd.isna(v)).sum()) for c in populated_cols],
+        "Records empty": [int(output[c].apply(lambda v: not field_has_value(c, v) or pd.isna(v)).sum()) for c in populated_cols],
     })
     st.subheader("Extraction results")
     a, b, c = st.columns(3)
