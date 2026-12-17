@@ -11,11 +11,13 @@ import pandas as pd
 import requests
 import streamlit as st
 from bs4 import BeautifulSoup
+from openpyxl.drawing.image import Image as XLImage
+from PIL import Image as PILImage
 
 APP_DIR = Path(__file__).parent
 CONFIG_DIR = APP_DIR / "configs"
 CONFIG_DIR.mkdir(exist_ok=True)
-APP_VERSION = "4.1"
+APP_VERSION = "4.2"
 USER_AGENT = "ConsentBasedDirectoryResearchBot/4.0"
 MAX_PROFILES = 200
 MAX_DIRECTORY_PAGES = 60
@@ -24,23 +26,48 @@ DELAY_DEFAULT = 3
 
 DEFAULT_FIELDS = {
     "display_name": ["h1", "[itemprop='name']", ".profile-name", ".listing-name", ".name"],
+    "badges": [".badge", ".listing-badge", ".profile-badge", "[class*='badge']", "[class*='verified']"],
     "category": ["[itemprop='category']", ".category", ".profile-category", ".listing-category"],
-    "location": ["[itemprop='address']", "address", ".location", ".profile-location", ".listing-location"],
-    "description": ["[itemprop='description']", "meta[name='description']", ".description", ".profile-description", ".about"],
+    "neighbourhood": [".neighbourhood", ".neighborhood", ".sub-location", ".profile-area", "[itemprop='addressLocality']"],
+    "estate_area": [".estate", ".area", ".estate-name", ".listing-area"],
+    "city_county": [".city", ".town", ".county", "[itemprop='addressRegion']"],
+    "country": [".country", "[itemprop='addressCountry']"],
+    "availability": [".availability", ".status", ".available", ".working-hours"],
+    "languages": [".languages", ".language-list", "[itemprop='knowsLanguage']"],
     "services": [".services", ".service-list", "[itemprop='makesOffer']"],
     "phone": ["a[href^='tel:']", "[itemprop='telephone']", ".phone", ".contact-phone"],
-    "languages": [".languages", ".language-list", "[itemprop='knowsLanguage']"],
     "rating": ["[itemprop='ratingValue']", ".rating", ".rating-value"],
     "review_count": ["[itemprop='reviewCount']", "[itemprop='ratingCount']", ".review-count"],
-    "photo_count": [".profile-gallery img", ".listing-gallery img", ".gallery img", "img"],
+    "photos": [".profile-gallery img", ".listing-gallery img", ".gallery img", ".photos img", "[itemprop='image']"],
     "video_available": ["video", "iframe[src*='youtube']", "iframe[src*='vimeo']"],
 }
 FIELD_LABELS = {
-    "display_name": "Display name", "category": "Category", "location": "Location",
-    "description": "Description", "services": "Services", "phone": "Phone",
-    "languages": "Languages", "rating": "Rating", "review_count": "Review count",
-    "photo_count": "Photo count", "video_available": "Video available",
+    "display_name": "Display name",
+    "badges": "Listing badges",
+    "category": "General listing category",
+    "neighbourhood": "Sub-location / neighbourhood",
+    "estate_area": "Estate / area",
+    "city_county": "City / town / county",
+    "country": "Country",
+    "availability": "General availability category",
+    "languages": "Languages listed",
+    "services": "Services / offerings listed",
+    "phone": "Public business phone",
+    "rating": "Public rating",
+    "review_count": "Review count",
 }
+PROFILE_COLUMNS = [
+    "Source URL", "Fetched at (UTC)", "Extraction status", "Display name",
+    "Listing badges", "General listing category", "Sub-location / neighbourhood",
+    "Estate / area", "City / town / county", "Country",
+    "General availability category", "Languages listed", "Services / offerings listed",
+    "Public business phone", "Public rating", "Review count", "Photo count",
+    "Video available (yes/no)",
+]
+PHOTO_SELECTORS = [".profile-gallery img", ".listing-gallery img", ".gallery img", ".photos img", "[itemprop='image']"]
+MAX_PHOTOS_PER_PROFILE = 10
+MAX_IMAGE_BYTES = 2 * 1024 * 1024
+MAX_WORKBOOK_IMAGE_BYTES = 25 * 1024 * 1024
 DEFAULT_CONFIG = {
     "domain": "example.com",
     "profile_url_pattern": "",
@@ -122,61 +149,114 @@ def select_values(soup, selector_list):
     return found
 
 
-def extract_profile(url, html, config, fetch_method):
+def _text_values(soup, selector_list):
+    values = select_values(soup, selector_list)
+    return "; ".join(values)
+
+
+def _photo_urls(soup, page_url, configured_selectors):
+    urls = []
+    for selector in selectors(configured_selectors) or PHOTO_SELECTORS:
+        try:
+            nodes = soup.select(selector)
+        except Exception:
+            continue
+        for node in nodes:
+            raw = node.get("src") or node.get("data-src") or node.get("data-lazy-src")
+            if not raw and node.get("srcset"):
+                raw = str(node.get("srcset")).split(",")[0].strip().split(" ")[0]
+            if not raw:
+                continue
+            image_url = urljoin(page_url, raw.strip())
+            parsed = urlparse(image_url)
+            if parsed.scheme not in {"http", "https"} or image_url.startswith("data:"):
+                continue
+            if image_url not in urls:
+                urls.append(image_url)
+        if urls:
+            break
+    return urls[:MAX_PHOTOS_PER_PROFILE]
+
+
+def download_profile_photos(url, html, config, session, robots_cache):
     soup = BeautifulSoup(html, "html.parser")
     configured = config.get("fields", {}) if isinstance(config.get("fields"), dict) else {}
-    result = {
-        "Source URL": url,
-        "Fetched at (UTC)": now_utc(),
-        "Fetch method": fetch_method,
-        "Extraction status": "",
-        "Fields populated": "",
-        "Missing fields": "",
-        "Diagnostic": "",
-    }
-    missing = []
-    for key, label in FIELD_LABELS.items():
-        sels = selectors(configured.get(key)) or DEFAULT_FIELDS[key]
-        if key == "photo_count":
-            count = 0
-            for sel in sels:
-                try:
-                    count = len(soup.select(sel))
-                except Exception:
+    urls = _photo_urls(soup, url, configured.get("photos"))
+    downloaded = []
+    total_bytes = 0
+    for image_url in urls:
+        if total_bytes >= MAX_WORKBOOK_IMAGE_BYTES:
+            break
+        allowed, _ = allowed_by_robots(image_url, robots_cache, session)
+        if not allowed:
+            continue
+        try:
+            response = session.get(image_url, timeout=TIMEOUT, stream=True)
+            response.raise_for_status()
+            content_type = response.headers.get("Content-Type", "").lower()
+            if not content_type.startswith("image/"):
+                continue
+            length = int(response.headers.get("Content-Length") or 0)
+            if length > MAX_IMAGE_BYTES:
+                continue
+            chunks = []
+            size = 0
+            for chunk in response.iter_content(64 * 1024):
+                if not chunk:
                     continue
-                if count:
+                size += len(chunk)
+                if size > MAX_IMAGE_BYTES or total_bytes + size > MAX_WORKBOOK_IMAGE_BYTES:
+                    chunks = []
                     break
-            result[label] = count
+                chunks.append(chunk)
+            if not chunks:
+                continue
+            data = b"".join(chunks)
+            # Validate and normalize the image before embedding it in an XLSX workbook.
+            with PILImage.open(io.BytesIO(data)) as im:
+                im.verify()
+            downloaded.append({
+                "Source URL": url,
+                "Image URL": image_url,
+                "Photo number": len(downloaded) + 1,
+                "Image bytes": data,
+            })
+            total_bytes += len(data)
+        except (requests.RequestException, OSError, ValueError):
             continue
-        if key == "video_available":
-            found = False
-            for sel in sels:
-                try:
-                    if soup.select_one(sel):
-                        found = True
-                        break
-                except Exception:
-                    continue
-            result[label] = found
-            continue
-        vals = select_values(soup, sels)
+    return downloaded
+
+
+def extract_profile(url, html, config, fetch_method, photo_count):
+    soup = BeautifulSoup(html, "html.parser")
+    configured = config.get("fields", {}) if isinstance(config.get("fields"), dict) else {}
+    result = {column: "" for column in PROFILE_COLUMNS}
+    result["Source URL"] = url
+    result["Fetched at (UTC)"] = now_utc()
+    values_found = 0
+    for key, label in FIELD_LABELS.items():
+        vals = _text_values(soup, configured.get(key) or DEFAULT_FIELDS[key])
         if key == "phone":
-            # Include only explicit contact fields configured by the site owner.
-            vals = [v for v in vals if re.search(r"\+?[\d\s().-]{7,}", v)]
-        result[label] = " | ".join(vals)
-        if not vals:
-            missing.append(label)
+            vals = "; ".join(
+                value for value in vals.split("; ")
+                if re.search(r"\+?[\d\s().-]{7,}", value)
+            )
+        result[label] = vals
+        if vals:
+            values_found += 1
 
-    # Photo count 0 and video_available False are valid observations, not missing data.
-    populated = len(FIELD_LABELS) - len(missing)
-    total = len(FIELD_LABELS)
-    result["Fields populated"] = f"{populated}/{total}"
-    result["Missing fields"] = ", ".join(missing)
-    result["Extraction status"] = "OK" if not missing else ("Partial" if populated else "No profile data")
-    if not populated:
-        result["Diagnostic"] = "Page loaded but no configured profile fields matched. Review the selectors for this website."
+    result["Photo count"] = photo_count
+    result["Video available (yes/no)"] = "Yes" if any(
+        soup.select_one(selector) for selector in ["video", "iframe[src*='youtube']", "iframe[src*='vimeo']"]
+    ) else "No"
+    # A successfully loaded page with no gallery is still a valid zero-photo observation.
+    if values_found >= 8:
+        result["Extraction status"] = "OK"
+    elif values_found:
+        result["Extraction status"] = "Partial"
+    else:
+        result["Extraction status"] = "No profile data"
     return result
-
 
 def robots_parser_for(url, cache, session):
     parsed = urlparse(url)
@@ -400,20 +480,46 @@ def discover_urls(start_url, config, session, robots_cache, max_profiles, max_pa
     return discovered[:max_profiles], diagnostics, len(fetched), stats
 
 
-def export_excel(frame, diagnostics):
+def export_excel(frame, diagnostics, photos):
     buffer = io.BytesIO()
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-        frame.to_excel(writer, index=False, sheet_name="Profiles")
+        # Keep the Profiles sheet to the agreed 18-column master schema.
+        frame.reindex(columns=PROFILE_COLUMNS).to_excel(writer, index=False, sheet_name="Profiles")
         diagnostics.to_excel(writer, index=False, sheet_name="Discovery report")
+        photo_rows = []
+        for photo in photos:
+            photo_rows.append({
+                "Source URL": photo["Source URL"],
+                "Image URL": photo["Image URL"],
+                "Photo number": photo["Photo number"],
+                "Photo": "",
+            })
+        pd.DataFrame(photo_rows, columns=["Source URL", "Image URL", "Photo number", "Photo"]).to_excel(
+            writer, index=False, sheet_name="Photos"
+        )
         for ws in writer.book.worksheets:
             ws.freeze_panes = "A2"
             ws.auto_filter.ref = ws.dimensions
             for col in ws.columns:
                 width = min(max(len(str(c.value or "")) for c in col) + 2, 55)
                 ws.column_dimensions[col[0].column_letter].width = max(width, 12)
+
+        photo_ws = writer.book["Photos"]
+        photo_ws.column_dimensions["A"].width = 48
+        photo_ws.column_dimensions["B"].width = 58
+        photo_ws.column_dimensions["C"].width = 14
+        photo_ws.column_dimensions["D"].width = 24
+        for row_index, photo in enumerate(photos, start=2):
+            try:
+                image = XLImage(io.BytesIO(photo["Image bytes"]))
+                image.width = 150
+                image.height = 110
+                photo_ws.add_image(image, f"D{row_index}")
+                photo_ws.row_dimensions[row_index].height = 86
+            except (OSError, ValueError, TypeError):
+                photo_ws.cell(row=row_index, column=4, value="Image could not be embedded")
     buffer.seek(0)
     return buffer.getvalue()
-
 
 st.set_page_config(page_title="Consent-based Website Research Scraper", page_icon="🔎", layout="wide")
 st.title("Website Profile Research Scraper")
@@ -454,6 +560,9 @@ with st.expander("Discovery and extraction selectors", expanded=False):
         default_value = "\n".join(selectors(config.get("fields", {}).get(key)) or DEFAULT_FIELDS[key])
         edited = st.text_area(f"{label} selectors", value=default_value, height=65, key=f"field_{key}_{config_name}")
         config.setdefault("fields", {})[key] = [x.strip() for x in edited.splitlines() if x.strip()]
+    photo_defaults = "\n".join(selectors(config.get("fields", {}).get("photos")) or PHOTO_SELECTORS)
+    photo_selectors_text = st.text_area("Photo gallery image selectors", value=photo_defaults, height=75, help="Target the listing's own gallery, not avatars, logos or unrelated page images.")
+    config.setdefault("fields", {})["photos"] = [x.strip() for x in photo_selectors_text.splitlines() if x.strip()]
 
 if st.button("Save website configuration"):
     if not config["domain"]:
@@ -515,23 +624,30 @@ if run:
         st.error("No profile URLs were discovered. Check whether the site exposes profile links in its HTML, whether robots.txt permits access, and whether the page requires JavaScript or a login.")
 
     rows = []
+    all_photos = []
     extraction_progress = st.progress(0)
     extraction_status = st.empty()
     for index, url in enumerate(profile_urls, start=1):
         extraction_status.write(f"Extracting profile {index}/{len(profile_urls)}: {url}")
         allowed, reason = allowed_by_robots(url, robots_cache, session)
         if not allowed:
-            rows.append({"Source URL": url, "Fetched at (UTC)": now_utc(), "Fetch method": "", "Extraction status": "Skipped - robots policy", "Fields populated": "0/11", "Missing fields": ", ".join(FIELD_LABELS.values()), "Diagnostic": reason})
+            row = {column: "" for column in PROFILE_COLUMNS}
+            row.update({"Source URL": url, "Fetched at (UTC)": now_utc(), "Extraction status": "Skipped - robots policy", "Photo count": 0, "Video available (yes/no)": "No"})
+            rows.append(row)
         else:
             try:
                 html, method = fetch_html(url, session, False)
-                rows.append(extract_profile(url, html, config, method))
+                profile_photos = download_profile_photos(url, html, config, session, robots_cache)
+                all_photos.extend(profile_photos)
+                rows.append(extract_profile(url, html, config, method, len(profile_photos)))
             except Exception as exc:
-                rows.append({"Source URL": url, "Fetched at (UTC)": now_utc(), "Fetch method": "", "Extraction status": "Fetch error", "Fields populated": "0/11", "Missing fields": ", ".join(FIELD_LABELS.values()), "Diagnostic": f"{type(exc).__name__}: {exc}"})
+                row = {column: "" for column in PROFILE_COLUMNS}
+                row.update({"Source URL": url, "Fetched at (UTC)": now_utc(), "Extraction status": "Fetch error", "Photo count": 0, "Video available (yes/no)": "No"})
+                rows.append(row)
         extraction_progress.progress(index / max(len(profile_urls), 1))
         time.sleep(delay)
 
-    output = pd.DataFrame(rows)
+    output = pd.DataFrame(rows, columns=PROFILE_COLUMNS)
     diagnostics = pd.DataFrame(discovery_errors, columns=["URL", "Result", "Reason"])
     st.subheader("Extraction results")
     counts = output["Extraction status"].value_counts().to_dict() if not output.empty else {}
@@ -540,22 +656,19 @@ if run:
     x.metric("Profiles discovered", len(profile_urls))
     y.metric("Profiles processed", len(output))
     z.metric("Profiles with data", successful)
-    w.metric("Fetch errors / skipped", int(len(output) - successful))
+    w.metric("Downloaded photos", len(all_photos))
     st.write("Status breakdown:", counts)
     if not output.empty:
         st.dataframe(output, use_container_width=True)
-        field_summary = []
-        for label in FIELD_LABELS.values():
-            present = int(output[label].apply(lambda v: pd.notna(v) and (label in {"Photo count", "Video available"} or str(v).strip() != "")).sum())
-            field_summary.append({"Field": label, "Records populated": present, "Records missing": len(output) - present})
-        st.subheader("Field completeness")
-        st.dataframe(pd.DataFrame(field_summary), use_container_width=True)
     st.subheader("Discovery / fetch diagnostics")
     if not diagnostics.empty:
         st.dataframe(diagnostics, use_container_width=True)
     else:
         st.success("No discovery-page errors recorded.")
+    if all_photos:
+        st.caption(f"{len(all_photos)} gallery photos downloaded. They will be embedded as actual images in the Photos worksheet of the Excel workbook.")
+    st.caption("Photo downloads are limited to 10 gallery images per profile, 2 MB per image and 25 MB total per workbook to keep Excel files practical.")
     safe = re.sub(r"[^a-zA-Z0-9_-]+", "_", config_name)
-    st.download_button("Download Excel report", data=export_excel(output, diagnostics), file_name=f"{safe}_profile_research.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    st.download_button("Download Excel report (with embedded photos)", data=export_excel(output, diagnostics, all_photos), file_name=f"{safe}_profile_research.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     st.download_button("Download profiles CSV", data=output.to_csv(index=False).encode("utf-8-sig"), file_name=f"{safe}_profiles.csv", mime="text/csv")
     st.download_button("Download discovery diagnostics CSV", data=diagnostics.to_csv(index=False).encode("utf-8-sig"), file_name=f"{safe}_discovery_diagnostics.csv", mime="text/csv")
