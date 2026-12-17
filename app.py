@@ -262,22 +262,37 @@ def _looks_like_profile_link(node, url, profile_pattern):
     parts = _path_parts(url)
     if not parts or _is_utility_path(path):
         return False, False
+
     pattern_match = bool(profile_pattern and profile_pattern.search(path))
     context = _anchor_context(node)
-    card_hint = bool(re.search(r"profile|listing|escort|member|provider|business|person|result|item-card", context))
-    numeric_segment = any(part.isdigit() for part in parts)
-    keyword_hint = any(
-        re.search(r"escort|profile|listing|provider|member|business|person", part, re.I)
-        for part in parts[:-1]
+    card_hint = bool(re.search(
+        r"profile|listing|escort|member|provider|business|person|result|item-card",
+        context,
+    ))
+
+    # Explicit singular profile route segments commonly introduce a detail page:
+    # /escort/name/, /profile/name/, /listing/name/, /member/name/.
+    singular_route = {"escort", "profile", "listing", "provider", "member", "business"}
+    explicit_route = any(part.lower() in singular_route for part in parts[:-1])
+
+    # Nested directory URLs often include a numeric record ID immediately before
+    # the final slug, e.g. /region/city/area/65/name/. This is a strong detail-page
+    # signal; URL depth alone is NOT, because deep URLs often represent categories.
+    numeric_detail = (
+        len(parts) >= 2
+        and parts[-2].isdigit()
+        and parts[-1].lower() not in {
+            "page", "category", "directory", "browse", "search", "profiles",
+            "listings", "escorts", "members", "providers", "businesses",
+        }
     )
-    shape_hint = len(parts) >= 3 or (len(parts) >= 2 and numeric_segment)
-    leaf = parts[-1].lower()
-    generic_leaf = leaf in {
+
+    generic_leaf = parts[-1].lower() in {
         "page", "pages", "category", "categories", "directory", "browse",
         "search", "profiles", "listings", "escorts", "members", "providers",
-        "businesses", "locations", "region", "city",
+        "businesses", "locations", "region", "city", "areas",
     }
-    heuristic_match = (card_hint or keyword_hint or shape_hint) and not generic_leaf
+    heuristic_match = (card_hint or explicit_route or numeric_detail) and not generic_leaf
     return pattern_match or heuristic_match, pattern_match
 
 
