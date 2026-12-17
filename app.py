@@ -227,14 +227,15 @@ def _photo_urls(soup, page_url, configured_selectors):
     return urls
 
 
-def download_profile_photos(url, html, config, session, robots_cache):
+def download_profile_photos(url, html, config, session, robots_cache, remaining_workbook_bytes=MAX_WORKBOOK_IMAGE_BYTES):
     soup = BeautifulSoup(html, "html.parser")
     configured = config.get("fields", {}) if isinstance(config.get("fields"), dict) else {}
     urls = _photo_urls(soup, url, configured.get("photos"))
     downloaded = []
     total_bytes = 0
+    workbook_limit = min(MAX_WORKBOOK_IMAGE_BYTES, max(0, int(remaining_workbook_bytes)))
     for image_url in urls[:MAX_PHOTOS_PER_PROFILE]:
-        if total_bytes >= MAX_WORKBOOK_IMAGE_BYTES:
+        if total_bytes >= workbook_limit:
             break
         allowed, _ = allowed_by_robots(image_url, robots_cache, session)
         if not allowed:
@@ -254,7 +255,7 @@ def download_profile_photos(url, html, config, session, robots_cache):
                 if not chunk:
                     continue
                 size += len(chunk)
-                if size > MAX_IMAGE_BYTES or total_bytes + size > MAX_WORKBOOK_IMAGE_BYTES:
+                if size > MAX_IMAGE_BYTES or total_bytes + size > workbook_limit:
                     chunks = []
                     break
                 chunks.append(chunk)
@@ -268,6 +269,8 @@ def download_profile_photos(url, html, config, session, robots_cache):
                 image_buffer = io.BytesIO()
                 normalized.save(image_buffer, format="JPEG", quality=88, optimize=True)
                 data = image_buffer.getvalue()
+            if len(data) > MAX_IMAGE_BYTES or total_bytes + len(data) > workbook_limit:
+                continue
             downloaded.append({
                 "Source URL": url,
                 "Image URL": image_url,
@@ -701,6 +704,7 @@ if run:
 
     rows = []
     all_photos = []
+    total_photo_bytes = 0
     extraction_progress = st.progress(0)
     extraction_status = st.empty()
     for index, url in enumerate(profile_urls, start=1):
@@ -713,8 +717,12 @@ if run:
         else:
             try:
                 html, method = fetch_html(url, session, False)
-                profile_photos, gallery_photo_count = download_profile_photos(url, html, config, session, robots_cache)
+                profile_photos, gallery_photo_count = download_profile_photos(
+                    url, html, config, session, robots_cache,
+                    MAX_WORKBOOK_IMAGE_BYTES - total_photo_bytes,
+                )
                 all_photos.extend(profile_photos)
+                total_photo_bytes += sum(len(photo["Image bytes"]) for photo in profile_photos)
                 rows.append(extract_profile(url, html, config, method, gallery_photo_count))
             except Exception as exc:
                 row = {column: "" for column in PROFILE_COLUMNS}
