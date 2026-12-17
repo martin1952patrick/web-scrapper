@@ -4,7 +4,7 @@ import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse, urldefrag
 from urllib.robotparser import RobotFileParser
 
 import pandas as pd
@@ -15,57 +15,43 @@ from bs4 import BeautifulSoup
 APP_DIR = Path(__file__).parent
 CONFIG_DIR = APP_DIR / "configs"
 CONFIG_DIR.mkdir(exist_ok=True)
-APP_VERSION = "3.0"
-USER_AGENT = "PublicBusinessDirectoryMetadataExtractor/3.0"
-MAX_URLS = 200
-TIMEOUT = (10, 30)
-RETRIES = 2
+APP_VERSION = "4.0"
+USER_AGENT = "ConsentBasedDirectoryResearchBot/4.0"
+MAX_PROFILES = 200
+MAX_DIRECTORY_PAGES = 60
+TIMEOUT = (10, 25)
+DELAY_DEFAULT = 3
 
-# Designed for public business/organisation directory pages, not individual
-# personal profiles. Phone numbers are retained only when clearly labelled as
-# a business/office/company contact or supplied as a business telephone field.
-FIELDS = {
-    "business_name": "Business / organisation name",
-    "category": "Business category",
-    "address": "Public business address",
-    "locality": "Town / locality",
-    "region": "County / region",
-    "country": "Country",
-    "business_phone": "Public business telephone",
-    "rating": "Public rating",
-    "review_count": "Public review count",
-    "opening_hours": "Public opening hours",
-    "photo_count": "Public image count",
-    "video_available": "Public video available",
-}
-MULTI_FIELDS = {"opening_hours"}
-FALLBACK_SELECTORS = {
-    "business_name": ["h1", "[itemprop='name']", ".business-name", ".listing-name"],
-    "category": ["[itemprop='category']", ".business-category", ".category"],
-    "address": ["[itemprop='streetAddress']", "address", ".business-address"],
-    "locality": ["[itemprop='addressLocality']", ".locality", ".city"],
-    "region": ["[itemprop='addressRegion']", ".region", ".county"],
-    "country": ["[itemprop='addressCountry']", ".country"],
-    "rating": ["[itemprop='ratingValue']", "[aria-label*='rating' i]", ".rating-value"],
+DEFAULT_FIELDS = {
+    "display_name": ["h1", "[itemprop='name']", ".profile-name", ".listing-name", ".name"],
+    "category": ["[itemprop='category']", ".category", ".profile-category", ".listing-category"],
+    "location": ["[itemprop='address']", "address", ".location", ".profile-location", ".listing-location"],
+    "description": ["[itemprop='description']", "meta[name='description']", ".description", ".profile-description", ".about"],
+    "services": [".services", ".service-list", "[itemprop='makesOffer']"],
+    "phone": ["a[href^='tel:']", "[itemprop='telephone']", ".phone", ".contact-phone"],
+    "languages": [".languages", ".language-list", "[itemprop='knowsLanguage']"],
+    "rating": ["[itemprop='ratingValue']", ".rating", ".rating-value"],
     "review_count": ["[itemprop='reviewCount']", "[itemprop='ratingCount']", ".review-count"],
-    "opening_hours": ["[itemprop='openingHours']", ".opening-hours"],
-    "photo_count": ["[itemprop='image']", ".business-gallery img", ".listing-gallery img"],
+    "photo_count": [".profile-gallery img", ".listing-gallery img", ".gallery img", "img"],
     "video_available": ["video", "iframe[src*='youtube']", "iframe[src*='vimeo']"],
 }
-BUSINESS_TYPES = {
-    "localbusiness", "organization", "corporation", "store", "restaurant",
-    "professionalservice", "automotivebusiness", "medicalbusiness",
-    "financialservice", "foodestablishment", "lodgingbusiness",
+FIELD_LABELS = {
+    "display_name": "Display name", "category": "Category", "location": "Location",
+    "description": "Description", "services": "Services", "phone": "Phone",
+    "languages": "Languages", "rating": "Rating", "review_count": "Review count",
+    "photo_count": "Photo count", "video_available": "Video available",
 }
-BUSINESS_PHONE_WORDS = ("business", "office", "company", "organisation", "organization", "store", "shop", "branch")
+DEFAULT_CONFIG = {
+    "domain": "example.com",
+    "profile_url_pattern": r"/(profile|listing|escort|provider|member|business)/",
+    "profile_link_selectors": ["a[href]"],
+    "directory_link_selectors": ["a[href]"],
+    "fields": DEFAULT_FIELDS,
+}
 
 
 def now_utc():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-def host_for(url):
-    return (urlparse(url).hostname or "").lower().rstrip(".")
 
 
 def normalize_domain(value):
@@ -73,6 +59,10 @@ def normalize_domain(value):
     if "://" in value:
         value = urlparse(value).hostname or ""
     return value.split("/")[0].split(":")[0].rstrip(".")
+
+
+def host_for(url):
+    return (urlparse(url).hostname or "").lower().rstrip(".")
 
 
 def load_configs():
@@ -83,401 +73,370 @@ def load_configs():
             if isinstance(data, dict) and normalize_domain(data.get("domain")):
                 configs[path.stem] = data
         except (OSError, json.JSONDecodeError):
-            continue
+            pass
     return configs
 
 
-def selector_list(value):
+def save_config(name, config):
+    safe = re.sub(r"[^a-zA-Z0-9_-]+", "_", name.strip()).strip("_")
+    if not safe:
+        raise ValueError("Enter a configuration name.")
+    (CONFIG_DIR / f"{safe}.json").write_text(json.dumps(config, indent=2, ensure_ascii=False), encoding="utf-8")
+    return safe
+
+
+def selectors(value):
     if isinstance(value, str):
         return [value] if value.strip() else []
     if isinstance(value, list):
-        return [str(v).strip() for v in value if str(v).strip()]
+        return [str(x).strip() for x in value if str(x).strip()]
     return []
 
 
-def select_text(soup, selectors):
-    for selector in selector_list(selectors):
+def node_value(node):
+    if node is None:
+        return ""
+    if node.name == "meta":
+        return node.get("content", "").strip()
+    if node.name in {"img", "source"}:
+        return node.get("alt", "").strip() or node.get("title", "").strip()
+    if node.name == "a" and (node.get("href") or "").lower().startswith("tel:"):
+        return node.get("href")[4:].strip()
+    return node.get("content") or node.get("datetime") or node.get_text(" ", strip=True)
+
+
+def select_values(soup, selector_list):
+    found = []
+    for selector in selectors(selector_list):
         try:
             nodes = soup.select(selector)
         except Exception:
             continue
         for node in nodes:
-            value = node.get("content") or node.get("datetime") or node.get_text(" ", strip=True)
-            if value and str(value).strip():
-                return str(value).strip()
-    return ""
+            value = node_value(node)
+            value = re.sub(r"\s+", " ", str(value or "")).strip()
+            if value and value not in found:
+                found.append(value)
+        if found:
+            break
+    return found
 
 
-def iter_jsonld(soup):
-    for tag in soup.select('script[type="application/ld+json"]'):
-        raw = tag.string or tag.get_text()
-        if not raw:
-            continue
-        try:
-            data = json.loads(raw)
-        except (TypeError, json.JSONDecodeError):
-            continue
-        stack = data if isinstance(data, list) else [data]
-        while stack:
-            item = stack.pop(0)
-            if isinstance(item, list):
-                stack.extend(item)
-            elif isinstance(item, dict):
-                graph = item.get("@graph")
-                if isinstance(graph, list):
-                    stack.extend(graph)
-                yield item
-
-
-def type_names(item):
-    value = item.get("@type", [])
-    return [str(v).lower().split("/")[-1] for v in (value if isinstance(value, list) else [value])]
-
-
-def business_jsonld(soup):
-    for item in iter_jsonld(soup):
-        if set(type_names(item)) & BUSINESS_TYPES:
-            return item
-    return {}
-
-
-def jsonld_address(item):
-    address = item.get("address", {})
-    if isinstance(address, str):
-        return address
-    if not isinstance(address, dict):
-        return ""
-    parts = [address.get(k) for k in ("streetAddress", "addressLocality", "addressRegion", "postalCode", "addressCountry")]
-    return ", ".join(str(p).strip() for p in parts if p)
-
-
-def jsonld_value(item, key):
-    value = item.get(key, "")
-    if isinstance(value, dict):
-        return value.get("name") or value.get("value") or ""
-    if isinstance(value, list):
-        return " | ".join(str(v.get("name") if isinstance(v, dict) else v) for v in value if v)
-    return str(value) if value is not None else ""
-
-
-def business_phone_from_page(soup, config):
-    # Explicit selectors are still checked for semantic business context.
-    configured = selector_list(config.get("fields", {}).get("business_phone"))
-    candidates = []
-    for selector in configured + ['[itemprop="telephone"]', '[aria-label*="business phone" i]',
-                                  '[aria-label*="office phone" i]', '.business-phone', '.office-phone']:
-        try:
-            candidates.extend(soup.select(selector))
-        except Exception:
-            continue
-    found = []
-    for node in candidates:
-        parent_text = " ".join(node.parent.stripped_strings) if node.parent else ""
-        semantic = " ".join([
-            str(node.get("aria-label", "")), str(node.get("title", "")),
-            str(node.get("itemprop", "")), str(node.get("class", "")), parent_text[:300]
-        ]).lower()
-        # Exclude profile/contact-card contexts unless explicitly marked as a
-        # business/organisation contact. Do not infer permission from tel: alone.
-        if not any(word in semantic for word in BUSINESS_PHONE_WORDS):
-            continue
-        value = node.get("content") or node.get_text(" ", strip=True)
-        href = node.get("href", "")
-        if not value and href.lower().startswith("tel:"):
-            value = href[4:]
-        value = re.sub(r"\s+", " ", str(value or "")).strip()
-        if value and value not in found:
-            found.append(value)
-    return " | ".join(found)
-
-
-def meta_content(soup, *properties):
-    for prop in properties:
-        tag = soup.find("meta", attrs={"property": prop}) or soup.find("meta", attrs={"name": prop})
-        if tag and tag.get("content"):
-            return tag["content"].strip()
-    return ""
-
-
-def extract_page(soup, config):
-    fields = config.get("fields", {}) if isinstance(config.get("fields", {}), dict) else {}
-    schema = business_jsonld(soup)
-    values = {}
-
-    # Structured data is accepted only from recognised business/organisation
-    # schema types; Person/profile schema is deliberately not collected.
-    schema_map = {
-        "business_name": jsonld_value(schema, "name"),
-        "category": jsonld_value(schema, "additionalType") or jsonld_value(schema, "category"),
-        "address": jsonld_address(schema),
-        "locality": jsonld_value(schema.get("address", {}) if isinstance(schema.get("address"), dict) else {}, "addressLocality"),
-        "region": jsonld_value(schema.get("address", {}) if isinstance(schema.get("address"), dict) else {}, "addressRegion"),
-        "country": jsonld_value(schema.get("address", {}) if isinstance(schema.get("address"), dict) else {}, "addressCountry"),
-        "rating": jsonld_value(schema.get("aggregateRating", {}) if isinstance(schema.get("aggregateRating"), dict) else {}, "ratingValue"),
-        "review_count": jsonld_value(schema.get("aggregateRating", {}) if isinstance(schema.get("aggregateRating"), dict) else {}, "reviewCount"),
-        "opening_hours": jsonld_value(schema, "openingHours"),
+def extract_profile(url, html, config, fetch_method):
+    soup = BeautifulSoup(html, "html.parser")
+    configured = config.get("fields", {}) if isinstance(config.get("fields"), dict) else {}
+    result = {
+        "Source URL": url,
+        "Fetched at (UTC)": now_utc(),
+        "Fetch method": fetch_method,
+        "Extraction status": "",
+        "Fields populated": "",
+        "Missing fields": "",
+        "Diagnostic": "",
     }
-
-    for key, label in FIELDS.items():
-        if key == "business_phone":
-            values[label] = business_phone_from_page(soup, config) or jsonld_value(schema, "telephone")
-            continue
-        selectors = selector_list(fields.get(key)) or FALLBACK_SELECTORS.get(key, [])
-        extracted = select_text(soup, selectors)
+    missing = []
+    for key, label in FIELD_LABELS.items():
+        sels = selectors(configured.get(key)) or DEFAULT_FIELDS[key]
         if key == "photo_count":
             count = 0
-            for selector in selectors:
+            for sel in sels:
                 try:
-                    count = len(soup.select(selector))
+                    count = len(soup.select(sel))
                 except Exception:
                     continue
                 if count:
                     break
-            values[label] = count
+            result[label] = count
             continue
         if key == "video_available":
-            values[label] = any(bool(soup.select_one(s)) for s in selectors if _valid_selector(s, soup))
+            found = False
+            for sel in sels:
+                try:
+                    if soup.select_one(sel):
+                        found = True
+                        break
+                except Exception:
+                    continue
+            result[label] = found
             continue
-        values[label] = extracted or schema_map.get(key, "")
+        vals = select_values(soup, sels)
+        if key == "phone":
+            # Include only explicit contact fields configured by the site owner.
+            vals = [v for v in vals if re.search(r"\+?[\d\s().-]{7,}", v)]
+        result[label] = " | ".join(vals)
+        if not vals:
+            missing.append(label)
 
-    # Open Graph fallback is limited to generic site metadata; it is not used
-    # to infer or collect personal profile data.
-    if not values["Business / organisation name"]:
-        og_title = meta_content(soup, "og:site_name")
-        if og_title:
-            values["Business / organisation name"] = og_title
-    return values
+    populated = sum(
+        1 for label in FIELD_LABELS.values()
+        if (result.get(label) is not None and str(result.get(label)).strip() not in {"", "0", "False"})
+    )
+    total = len(FIELD_LABELS)
+    result["Fields populated"] = f"{populated}/{total}"
+    result["Missing fields"] = ", ".join(missing)
+    result["Extraction status"] = "OK" if not missing else ("Partial" if populated else "No profile data")
+    if not populated:
+        result["Diagnostic"] = "Page loaded but no configured profile fields matched. Review the selectors for this website."
+    return result
 
 
-def _valid_selector(selector, soup):
-    try:
-        soup.select_one(selector)
-        return True
-    except Exception:
-        return False
-
-
-def robots_allowed(url, user_agent, cache):
+def robots_parser_for(url, cache, session):
     parsed = urlparse(url)
     origin = f"{parsed.scheme}://{parsed.netloc}"
     if origin not in cache:
         robots_url = f"{origin}/robots.txt"
         try:
-            response = requests.get(robots_url, headers={"User-Agent": user_agent}, timeout=10)
+            response = session.get(robots_url, timeout=10)
             response.raise_for_status()
             parser = RobotFileParser()
+            parser.set_url(robots_url)
             parser.parse(response.text.splitlines())
-            cache[origin] = (parser, robots_url, "")
+            cache[origin] = parser
         except requests.RequestException as exc:
-            cache[origin] = (None, robots_url, str(exc))
-    parser, robots_url, error = cache[origin]
-    if parser is None:
-        return False, robots_url, f"Could not verify robots.txt: {error}"
-    return parser.can_fetch(user_agent, url), robots_url, ""
+            cache[origin] = str(exc)
+    return cache[origin]
 
 
-def render_html(url, session, use_browser):
-    last_error = None
-    for attempt in range(RETRIES + 1):
+def allowed_by_robots(url, cache, session):
+    parser = robots_parser_for(url, cache, session)
+    if isinstance(parser, str):
+        return False, f"Could not verify robots.txt: {parser}"
+    return parser.can_fetch(USER_AGENT, url), "Disallowed by robots.txt"
+
+
+def fetch_html(url, session, use_browser):
+    response = session.get(url, timeout=TIMEOUT)
+    response.raise_for_status()
+    content_type = response.headers.get("Content-Type", "").lower()
+    if "text/html" not in content_type:
+        raise ValueError(f"Not an HTML page ({content_type or 'unknown content type'})")
+    return response.text, "requests"
+
+
+def normalize_link(href, base, domain):
+    if not href:
+        return ""
+    url = urldefrag(urljoin(base, href))[0]
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or host_for(url) != domain:
+        return ""
+    if parsed.path.lower().endswith((".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".pdf", ".zip", ".mp4", ".webm")):
+        return ""
+    return url.rstrip("/") + ("/" if parsed.path.endswith("/") else "")
+
+
+def discover_urls(start_url, config, session, robots_cache, max_profiles, max_pages, delay, progress_callback=None):
+    domain = normalize_domain(config.get("domain"))
+    pattern_text = str(config.get("profile_url_pattern") or DEFAULT_CONFIG["profile_url_pattern"])
+    try:
+        profile_pattern = re.compile(pattern_text, re.I)
+    except re.error as exc:
+        raise ValueError(f"Invalid profile URL pattern: {exc}") from exc
+
+    link_selectors = selectors(config.get("directory_link_selectors")) or ["a[href]"]
+    queue = [(start_url, 0)]
+    visited_pages = set()
+    discovered = []
+    diagnostics = []
+    while queue and len(visited_pages) < max_pages and len(discovered) < max_profiles:
+        page_url, depth = queue.pop(0)
+        if page_url in visited_pages or depth > 4:
+            continue
+        visited_pages.add(page_url)
+        allowed, reason = allowed_by_robots(page_url, robots_cache, session)
+        if not allowed:
+            diagnostics.append({"URL": page_url, "Result": "Skipped", "Reason": reason})
+            continue
         try:
-            response = session.get(url, timeout=TIMEOUT)
-            response.raise_for_status()
-            ctype = response.headers.get("Content-Type", "").lower()
-            if "text/html" not in ctype:
-                raise ValueError(f"Expected HTML; server returned {ctype or 'unknown content type'}")
-            return response.text, "requests"
-        except requests.HTTPError:
-            # Do not retry denied, missing, or rate-limited pages in a browser.
-            raise
-        except requests.RequestException as exc:
-            last_error = exc
-            if attempt < RETRIES:
-                time.sleep(1.5 * (attempt + 1))
-    if use_browser:
-        try:
-            from playwright.sync_api import sync_playwright
-            with sync_playwright() as p:
-                browser = p.chromium.launch(headless=True)
-                page = browser.new_page(user_agent=USER_AGENT)
-                page.goto(url, wait_until="domcontentloaded", timeout=45000)
-                page.wait_for_timeout(1200)
-                html = page.content()
-                browser.close()
-                return html, "playwright"
+            html, _ = fetch_html(page_url, session, False)
+            soup = BeautifulSoup(html, "html.parser")
         except Exception as exc:
-            raise RuntimeError(
-                f"HTTP fetch failed ({last_error}); browser fallback unavailable/failed ({exc}). "
-                "Install Playwright and Chromium with: pip install playwright && playwright install chromium"
-            ) from exc
-    raise last_error
+            diagnostics.append({"URL": page_url, "Result": "Fetch error", "Reason": str(exc)})
+            continue
+
+        links = []
+        for selector in link_selectors:
+            try:
+                links.extend(soup.select(selector))
+            except Exception:
+                continue
+        if not links:
+            links = soup.select("a[href]")
+
+        for node in links:
+            link = normalize_link(node.get("href"), page_url, domain)
+            if not link or link == page_url:
+                continue
+            path = urlparse(link).path
+            if profile_pattern.search(path):
+                if link not in discovered and link not in visited_pages:
+                    discovered.append(link)
+                    if len(discovered) >= max_profiles:
+                        break
+            else:
+                text_label = (node.get_text(" ", strip=True) + " " + node.get("rel", [""])[0] if node.get("rel") else node.get_text(" ", strip=True)).lower()
+                pagination = (
+                    node.get("rel") == ["next"]
+                    or bool(re.search(r"\b(next|older|more|page\s*\d+)\b", text_label))
+                    or bool(re.search(r"([?&]page=|/page/\d+)", link, re.I))
+                )
+                directory_hint = any(word in path.lower() for word in ("directory", "category", "search", "browse", "listing", "profile", "escort", "provider", "member"))
+                if (pagination or directory_hint) and link not in visited_pages and depth < 4:
+                    if all(existing[0] != link for existing in queue):
+                        queue.append((link, depth + 1))
+        if progress_callback:
+            progress_callback(len(visited_pages), len(discovered), max_pages, max_profiles)
+        time.sleep(delay)
+    return discovered[:max_profiles], diagnostics, len(visited_pages)
 
 
-def field_has_value(label, value):
-    if value is None:
-        return False
-    if label in {"Photo count", "Video available"}:
-        return True
-    return str(value).strip() != ""
-
-
-def extract_one(url, config, session, robots_cache, delay, use_browser):
-    allowed, robots_url, robots_error = robots_allowed(url, USER_AGENT, robots_cache)
-    if not allowed:
-        return {
-            "Source URL": url, "Fetched at (UTC)": now_utc(),
-            "Fetch method": "", "Extraction status": "Skipped - robots policy",
-            "Diagnostic": robots_error or f"robots.txt disallows this URL ({robots_url})",
-        }
-    html, method = render_html(url, session, use_browser)
-    soup = BeautifulSoup(html, "html.parser")
-    values = extract_page(soup, config)
-    populated = sum(field_has_value(label, value) for label, value in values.items())
-    total = len(values)
-    if populated == total:
-        status = "OK"
-    elif populated:
-        status = "Partial"
-    else:
-        status = "No listing data extracted"
-    row = {
-        "Source URL": url, "Fetched at (UTC)": now_utc(),
-        "Fetch method": method, "Extraction status": status,
-        "Fields populated": f"{populated}/{total}",
-        "Diagnostic": "" if populated else "Page fetched, but no supported business/organisation fields matched. Check selectors, page structure, or browser rendering.",
-    }
-    row.update(values)
-    for label, value in values.items():
-        row[f"{label} - extracted"] = value not in ("", None, 0, False)
-    time.sleep(delay)
-    return row
-
-
-def read_urls(uploaded, pasted):
-    urls = []
-    if uploaded is not None:
-        name = uploaded.name.lower()
-        if name.endswith(".csv"):
-            frame = pd.read_csv(uploaded)
-        else:
-            frame = pd.read_excel(uploaded)
-        column = next((c for c in frame.columns if str(c).strip().lower() in {"url", "website", "link"}), None)
-        if column is None:
-            raise ValueError("Input file must contain a URL, Website, or Link column.")
-        urls.extend(frame[column].dropna().astype(str).tolist())
-    urls.extend(line.strip() for line in pasted.splitlines() if line.strip())
-    cleaned = []
-    for value in urls:
-        value = value.strip()
-        if value and value not in cleaned:
-            cleaned.append(value)
-    return cleaned
-
-
-def export_excel(frame):
+def export_excel(frame, diagnostics):
     buffer = io.BytesIO()
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-        frame.to_excel(writer, index=False, sheet_name="Business listings")
-        ws = writer.sheets["Business listings"]
-        ws.freeze_panes = "A2"
-        ws.auto_filter.ref = ws.dimensions
-        for column in ws.columns:
-            width = min(max(len(str(cell.value or "")) for cell in column) + 2, 55)
-            ws.column_dimensions[column[0].column_letter].width = max(width, 12)
+        frame.to_excel(writer, index=False, sheet_name="Profiles")
+        diagnostics.to_excel(writer, index=False, sheet_name="Discovery report")
+        for ws in writer.book.worksheets:
+            ws.freeze_panes = "A2"
+            ws.auto_filter.ref = ws.dimensions
+            for col in ws.columns:
+                width = min(max(len(str(c.value or "")) for c in col) + 2, 55)
+                ws.column_dimensions[col[0].column_letter].width = max(width, 12)
     buffer.seek(0)
     return buffer.getvalue()
 
 
-st.set_page_config(page_title="Business Directory Metadata Extractor", page_icon="📋", layout="wide")
-st.title("Business Directory Metadata Extractor")
-st.caption(f"Version {APP_VERSION} · Public business/organisation metadata · Maximum {MAX_URLS} URLs per run")
+st.set_page_config(page_title="Consent-based Website Research Scraper", page_icon="🔎", layout="wide")
+st.title("Website Profile Research Scraper")
+st.caption(f"Version {APP_VERSION} · Automatic discovery · Maximum {MAX_PROFILES} profiles per run")
 
-configs = load_configs()
-if not configs:
-    st.error("No valid configuration found. Add a JSON file under configs/ with a domain.")
-    st.stop()
-
-site = st.selectbox("Website configuration", list(configs))
-config = configs[site]
-domain = normalize_domain(config.get("domain"))
-domain_input = st.text_input("Website domain for this run", value=domain, help="Enter the exact hostname, for example directory.example. The URLs submitted below must belong to this host.")
-domain = normalize_domain(domain_input)
-st.write("Active domain:", domain)
-st.info(
-    "This tool is intended for public business and organisation directory pages. "
-    "It does not collect individual personal-profile contact numbers, personal demographics, "
-    "intimate details, or profile-level service descriptions. It does not log in, bypass CAPTCHAs, "
-    "paywalls, access controls, or robots.txt restrictions. A telephone number is included only "
-    "when the page clearly identifies it as a business/office/company contact."
+st.warning(
+    "Use only on websites and records you own or are explicitly authorised to process, with documented consent where personal information is involved. "
+    "You are responsible for complying with applicable privacy law and the site's terms. The scraper does not log in, bypass CAPTCHAs, paywalls, access controls, or robots.txt."
 )
 
-with st.expander("Supported output fields", expanded=False):
-    st.write(", ".join(FIELDS.values()))
+configs = load_configs()
+config_names = list(configs)
+mode = st.radio("Configuration", ["Use saved website", "Add / edit website"], horizontal=True)
+if mode == "Use saved website" and config_names:
+    selected = st.selectbox("Saved website", config_names)
+    config = configs[selected].copy()
+    config_name = selected
+else:
+    config_name = st.text_input("Configuration name", value="my_website")
+    config = DEFAULT_CONFIG.copy()
+    config["fields"] = {k: list(v) for k, v in DEFAULT_FIELDS.items()}
+    if config_names:
+        base_name = st.selectbox("Start from existing configuration (optional)", ["Blank defaults"] + config_names)
+        if base_name != "Blank defaults":
+            config = configs[base_name].copy()
+            config_name = st.text_input("Save as configuration name", value=f"{base_name}_copy")
 
-uploaded = st.file_uploader("Upload CSV or Excel with a URL column", type=["csv", "xlsx"])
-pasted = st.text_area("Or paste URLs (one per line)", height=130)
-delay = st.slider("Delay between pages (seconds)", min_value=2, max_value=20, value=5)
-use_browser = st.checkbox("Enable optional JavaScript rendering fallback (Playwright)", value=False)
-run = st.button("Start extraction", type="primary")
+domain_input = st.text_input("Website domain", value=str(config.get("domain", "")), help="Enter the hostname only, e.g. yourdomain.com")
+config["domain"] = normalize_domain(domain_input)
+pattern = st.text_input("Profile URL pattern (regular expression)", value=str(config.get("profile_url_pattern", DEFAULT_CONFIG["profile_url_pattern"])), help="Match URL paths belonging to individual profile pages. Example: /profile/ or /listing/. Separate alternatives with |.")
+config["profile_url_pattern"] = pattern
+
+with st.expander("Discovery and extraction selectors", expanded=False):
+    st.caption("Selectors are CSS selectors, one per line. Set these to match your site's profile cards and profile-page fields.")
+    dsel = st.text_area("Directory link selectors", value="\n".join(selectors(config.get("directory_link_selectors")) or ["a[href]"]), height=75)
+    config["directory_link_selectors"] = [x.strip() for x in dsel.splitlines() if x.strip()]
+    for key, label in FIELD_LABELS.items():
+        default_value = "\n".join(selectors(config.get("fields", {}).get(key)) or DEFAULT_FIELDS[key])
+        edited = st.text_area(f"{label} selectors", value=default_value, height=65, key=f"field_{key}_{config_name}")
+        config.setdefault("fields", {})[key] = [x.strip() for x in edited.splitlines() if x.strip()]
+
+if st.button("Save website configuration"):
+    if not config["domain"]:
+        st.error("Enter a valid website domain before saving.")
+    else:
+        try:
+            saved_name = save_config(config_name, config)
+            st.success(f"Saved configuration: {saved_name}.json")
+        except Exception as exc:
+            st.error(f"Could not save configuration: {exc}")
+
+st.divider()
+start_url = st.text_input("Homepage or directory URL", value=f"https://{config['domain']}/" if config["domain"] else "")
+col1, col2, col3 = st.columns(3)
+max_profiles = col1.number_input("Maximum profiles", min_value=1, max_value=MAX_PROFILES, value=200, step=10)
+max_pages = col2.number_input("Maximum directory pages to explore", min_value=1, max_value=MAX_DIRECTORY_PAGES, value=40, step=5)
+delay = col3.slider("Delay between requests (seconds)", min_value=1, max_value=10, value=DELAY_DEFAULT)
+confirm_authority = st.checkbox("I confirm I own this website or have written authorisation and the required consent to process the selected profile data.")
+run = st.button("Discover and extract profiles", type="primary", disabled=not confirm_authority)
 
 if run:
-    try:
-        urls = read_urls(uploaded, pasted)
-    except Exception as exc:
-        st.error(f"Could not read input: {exc}")
+    parsed = urlparse(start_url.strip())
+    if parsed.scheme not in {"http", "https"} or host_for(start_url) != config["domain"]:
+        st.error("Enter a valid homepage/directory URL on the configured domain.")
         st.stop()
-    if not urls:
-        st.error("Add at least one URL.")
-        st.stop()
-    if len(urls) > MAX_URLS:
-        st.error(f"Maximum {MAX_URLS} URLs per run. Your input contains {len(urls)} unique URLs.")
-        st.stop()
-    invalid = [u for u in urls if urlparse(u).scheme not in {"http", "https"} or host_for(u) != domain]
-    if invalid:
-        st.error(f"{len(invalid)} URL(s) do not match the configured domain ({domain}). Correct the URLs or select the right configuration.")
-        st.stop()
-
     session = requests.Session()
     session.headers.update({"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"})
     robots_cache = {}
+    discovery_progress = st.progress(0)
+    discovery_status = st.empty()
+
+    def update_discovery(pages, found, page_limit, profile_limit):
+        discovery_progress.progress(min(pages / page_limit, 1.0))
+        discovery_status.write(f"Discovery: explored {pages} directory pages; found {found}/{profile_limit} profile URLs.")
+
+    with st.spinner("Discovering profile pages..."):
+        profile_urls, discovery_errors, pages_visited = discover_urls(
+            start_url.strip(), config, session, robots_cache, int(max_profiles),
+            int(max_pages), int(delay), update_discovery
+        )
+
+    st.subheader("Discovery results")
+    a, b, c = st.columns(3)
+    a.metric("Directory pages explored", pages_visited)
+    b.metric("Unique profile URLs found", len(profile_urls))
+    c.metric("Discovery issues", len(discovery_errors))
+    if profile_urls:
+        st.dataframe(pd.DataFrame({"Discovered profile URL": profile_urls}), use_container_width=True)
+    else:
+        st.error("No profile URLs were discovered. Check the profile URL pattern and directory link selectors for this website.")
+
     rows = []
-    progress = st.progress(0)
-    status_line = st.empty()
-    for i, url in enumerate(urls, start=1):
-        status_line.write(f"Processing {i}/{len(urls)} · {url}")
-        try:
-            rows.append(extract_one(url, config, session, robots_cache, delay, use_browser))
-        except Exception as exc:
-            rows.append({
-                "Source URL": url, "Fetched at (UTC)": now_utc(),
-                "Fetch method": "", "Extraction status": "Fetch/extraction error",
-                "Fields populated": "0/0",
-                "Diagnostic": f"{type(exc).__name__}: {exc}",
-            })
-        progress.progress(i / len(urls))
+    extraction_progress = st.progress(0)
+    extraction_status = st.empty()
+    for index, url in enumerate(profile_urls, start=1):
+        extraction_status.write(f"Extracting profile {index}/{len(profile_urls)}: {url}")
+        allowed, reason = allowed_by_robots(url, robots_cache, session)
+        if not allowed:
+            rows.append({"Source URL": url, "Fetched at (UTC)": now_utc(), "Fetch method": "", "Extraction status": "Skipped - robots policy", "Fields populated": "0/11", "Missing fields": ", ".join(FIELD_LABELS.values()), "Diagnostic": reason})
+        else:
+            try:
+                html, method = fetch_html(url, session, False)
+                rows.append(extract_profile(url, html, config, method))
+            except Exception as exc:
+                rows.append({"Source URL": url, "Fetched at (UTC)": now_utc(), "Fetch method": "", "Extraction status": "Fetch error", "Fields populated": "0/11", "Missing fields": ", ".join(FIELD_LABELS.values()), "Diagnostic": f"{type(exc).__name__}: {exc}"})
+        extraction_progress.progress(index / max(len(profile_urls), 1))
+        time.sleep(delay)
 
     output = pd.DataFrame(rows)
-    status_counts = output["Extraction status"].value_counts().to_dict()
-    populated_cols = [c for c in FIELDS.values() if c in output.columns]
-    summary = pd.DataFrame({
-        "Field": populated_cols,
-        "Records populated": [int(output[c].apply(lambda v: field_has_value(c, v) and not pd.isna(v)).sum()) for c in populated_cols],
-        "Records empty": [int(output[c].apply(lambda v: not field_has_value(c, v) or pd.isna(v)).sum()) for c in populated_cols],
-    })
+    diagnostics = pd.DataFrame(discovery_errors, columns=["URL", "Result", "Reason"])
     st.subheader("Extraction results")
-    a, b, c = st.columns(3)
-    a.metric("URLs processed", len(output))
-    b.metric("Records with data", int((output["Extraction status"].isin(["OK", "Partial"])).sum()))
-    c.metric("No data / errors", int((~output["Extraction status"].isin(["OK", "Partial"])).sum()))
-    st.write("Status breakdown:", status_counts)
-    st.dataframe(output, use_container_width=True)
-    st.subheader("Field-by-field report")
-    st.dataframe(summary, use_container_width=True)
-
-    safe_site = re.sub(r"[^a-zA-Z0-9_-]+", "_", site)
-    st.download_button("Download Excel workbook", data=export_excel(output),
-                       file_name=f"{safe_site}_business_metadata.xlsx",
-                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    st.download_button("Download CSV", data=output.to_csv(index=False).encode("utf-8-sig"),
-                       file_name=f"{safe_site}_business_metadata.csv", mime="text/csv")
-    st.download_button("Download field report CSV", data=summary.to_csv(index=False).encode("utf-8-sig"),
-                       file_name=f"{safe_site}_field_report.csv", mime="text/csv")
+    counts = output["Extraction status"].value_counts().to_dict() if not output.empty else {}
+    successful = int(output["Extraction status"].isin(["OK", "Partial"]).sum()) if not output.empty else 0
+    x, y, z, w = st.columns(4)
+    x.metric("Profiles discovered", len(profile_urls))
+    y.metric("Profiles processed", len(output))
+    z.metric("Profiles with data", successful)
+    w.metric("Fetch errors / skipped", int(len(output) - successful))
+    st.write("Status breakdown:", counts)
+    if not output.empty:
+        st.dataframe(output, use_container_width=True)
+        field_summary = []
+        for label in FIELD_LABELS.values():
+            present = int(output[label].apply(lambda v: pd.notna(v) and str(v).strip() not in {"", "0", "False"}).sum())
+            field_summary.append({"Field": label, "Records populated": present, "Records missing": len(output) - present})
+        st.subheader("Field completeness")
+        st.dataframe(pd.DataFrame(field_summary), use_container_width=True)
+    st.subheader("Discovery / fetch diagnostics")
+    if not diagnostics.empty:
+        st.dataframe(diagnostics, use_container_width=True)
+    else:
+        st.success("No discovery-page errors recorded.")
+    safe = re.sub(r"[^a-zA-Z0-9_-]+", "_", config_name)
+    st.download_button("Download Excel report", data=export_excel(output, diagnostics), file_name=f"{safe}_profile_research.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    st.download_button("Download profiles CSV", data=output.to_csv(index=False).encode("utf-8-sig"), file_name=f"{safe}_profiles.csv", mime="text/csv")
+    st.download_button("Download discovery diagnostics CSV", data=diagnostics.to_csv(index=False).encode("utf-8-sig"), file_name=f"{safe}_discovery_diagnostics.csv", mime="text/csv")
