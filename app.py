@@ -546,12 +546,21 @@ def export_excel(frame, diagnostics, photos):
         profile_frame["Photos"] = ""
         profile_frame.to_excel(writer, index=False, sheet_name="Profiles")
         diagnostics.to_excel(writer, index=False, sheet_name="Discovery report")
+        primary_by_profile = {}
+        for photo in photos:
+            primary_by_profile.setdefault(photo["Source URL"], photo)
+        # The first image is already displayed in column S; the Photos sheet holds
+        # only additional gallery images to avoid duplicating the same image bytes.
+        additional_photos = [
+            photo for photo in photos
+            if photo is not primary_by_profile.get(photo["Source URL"])
+        ]
         photo_rows = [{
             "Source URL": photo["Source URL"],
             "Image URL": photo["Image URL"],
             "Photo number": photo["Photo number"],
             "Photo": "",
-        } for photo in photos]
+        } for photo in additional_photos]
         pd.DataFrame(photo_rows, columns=["Source URL", "Image URL", "Photo number", "Photo"]).to_excel(
             writer, index=False, sheet_name="Photos"
         )
@@ -565,9 +574,6 @@ def export_excel(frame, diagnostics, photos):
 
         profile_ws = writer.book["Profiles"]
         profile_ws.column_dimensions["S"].width = 24
-        primary_by_profile = {}
-        for photo in photos:
-            primary_by_profile.setdefault(photo["Source URL"], photo)
         for row_index, profile in enumerate(profile_frame.to_dict("records"), start=2):
             primary = primary_by_profile.get(profile.get("Source URL"))
             if not primary:
@@ -586,7 +592,7 @@ def export_excel(frame, diagnostics, photos):
         photo_ws.column_dimensions["B"].width = 58
         photo_ws.column_dimensions["C"].width = 14
         photo_ws.column_dimensions["D"].width = 24
-        for row_index, photo in enumerate(photos, start=2):
+        for row_index, photo in enumerate(additional_photos, start=2):
             try:
                 image = XLImage(io.BytesIO(photo["Image bytes"]))
                 image.width = 150
