@@ -1,18 +1,71 @@
 {
   "domain": "example.com",
-  "render_js": false,
+  "profile_url_pattern": "/(profile|listing|provider|member|business)/",
+  "profile_link_selectors": [
+    "a[href]"
+  ],
+  "directory_link_selectors": [
+    "a[href]"
+  ],
   "fields": {
-    "business_name": ["h1", "[itemprop='name']", ".business-name", ".listing-name"],
-    "category": ["[itemprop='category']", ".business-category", ".category"],
-    "address": ["[itemprop='streetAddress']", "address", ".business-address"],
-    "locality": ["[itemprop='addressLocality']", ".locality", ".city"],
-    "region": ["[itemprop='addressRegion']", ".region", ".county"],
-    "country": ["[itemprop='addressCountry']", ".country"],
-    "business_phone": [".business-phone", ".office-phone", "[aria-label*='business phone' i]"],
-    "rating": ["[itemprop='ratingValue']", ".rating-value"],
-    "review_count": ["[itemprop='reviewCount']", "[itemprop='ratingCount']", ".review-count"],
-    "opening_hours": ["[itemprop='openingHours']", ".opening-hours"],
-    "photo_count": [".business-gallery img", ".listing-gallery img"],
-    "video_available": ["video", "iframe[src*='youtube']", "iframe[src*='vimeo']"]
+    "display_name": [
+      "h1",
+      "[itemprop='name']",
+      ".profile-name",
+      ".listing-name"
+    ],
+    "category": [
+      "[itemprop='category']",
+      ".category",
+      ".profile-category"
+    ],
+    "location": [
+      "[itemprop='address']",
+      "address",
+      ".location",
+      ".profile-location"
+    ],
+    "description": [
+      "[itemprop='description']",
+      "meta[name='description']",
+      ".description",
+      ".about"
+    ],
+    "services": [
+      ".services",
+      ".service-list",
+      "[itemprop='makesOffer']"
+    ],
+    "phone": [
+      "a[href^='tel:']",
+      "[itemprop='telephone']",
+      ".phone",
+      ".contact-phone"
+    ],
+    "languages": [
+      ".languages",
+      ".language-list",
+      "[itemprop='knowsLanguage']"
+    ],
+    "rating": [
+      "[itemprop='ratingValue']",
+      ".rating",
+      ".rating-value"
+    ],
+    "review_count": [
+      "[itemprop='reviewCount']",
+      "[itemprop='ratingCount']",
+      ".review-count"
+    ],
+    "photo_count": [
+      ".profile-gallery img",
+      ".listing-gallery img",
+      ".gallery img"
+    ],
+    "video_available": [
+      "video",
+      "iframe[src*='youtube']",
+      "iframe[src*='vimeo']"
+    ]
   }
 }
