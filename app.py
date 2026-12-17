@@ -266,6 +266,10 @@ def _looks_like_profile_link(node, url, profile_pattern):
     context = _anchor_context(node)
     card_hint = bool(re.search(r"profile|listing|escort|member|provider|business|person|result|item-card", context))
     numeric_segment = any(part.isdigit() for part in parts)
+    keyword_hint = any(
+        re.search(r"escort|profile|listing|provider|member|business|person", part, re.I)
+        for part in parts[:-1]
+    )
     shape_hint = len(parts) >= 3 or (len(parts) >= 2 and numeric_segment)
     leaf = parts[-1].lower()
     generic_leaf = leaf in {
@@ -273,7 +277,7 @@ def _looks_like_profile_link(node, url, profile_pattern):
         "search", "profiles", "listings", "escorts", "members", "providers",
         "businesses", "locations", "region", "city",
     }
-    heuristic_match = (card_hint or shape_hint) and not generic_leaf
+    heuristic_match = (card_hint or keyword_hint or shape_hint) and not generic_leaf
     return pattern_match or heuristic_match, pattern_match
 
 
