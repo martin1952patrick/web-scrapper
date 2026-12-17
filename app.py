@@ -175,7 +175,7 @@ def _photo_urls(soup, page_url, configured_selectors):
                 urls.append(image_url)
         if urls:
             break
-    return urls[:MAX_PHOTOS_PER_PROFILE]
+    return urls
 
 
 def download_profile_photos(url, html, config, session, robots_cache):
@@ -184,7 +184,7 @@ def download_profile_photos(url, html, config, session, robots_cache):
     urls = _photo_urls(soup, url, configured.get("photos"))
     downloaded = []
     total_bytes = 0
-    for image_url in urls:
+    for image_url in urls[:MAX_PHOTOS_PER_PROFILE]:
         if total_bytes >= MAX_WORKBOOK_IMAGE_BYTES:
             break
         allowed, _ = allowed_by_robots(image_url, robots_cache, session)
@@ -224,7 +224,7 @@ def download_profile_photos(url, html, config, session, robots_cache):
             total_bytes += len(data)
         except (requests.RequestException, OSError, ValueError):
             continue
-    return downloaded
+    return downloaded, len(urls)
 
 
 def extract_profile(url, html, config, fetch_method, photo_count):
@@ -637,9 +637,9 @@ if run:
         else:
             try:
                 html, method = fetch_html(url, session, False)
-                profile_photos = download_profile_photos(url, html, config, session, robots_cache)
+                profile_photos, gallery_photo_count = download_profile_photos(url, html, config, session, robots_cache)
                 all_photos.extend(profile_photos)
-                rows.append(extract_profile(url, html, config, method, len(profile_photos)))
+                rows.append(extract_profile(url, html, config, method, gallery_photo_count))
             except Exception as exc:
                 row = {column: "" for column in PROFILE_COLUMNS}
                 row.update({"Source URL": url, "Fetched at (UTC)": now_utc(), "Extraction status": "Fetch error", "Photo count": 0, "Video available (yes/no)": "No"})
