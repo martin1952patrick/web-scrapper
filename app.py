@@ -15,7 +15,7 @@ from bs4 import BeautifulSoup
 APP_DIR = Path(__file__).parent
 CONFIG_DIR = APP_DIR / "configs"
 CONFIG_DIR.mkdir(exist_ok=True)
-APP_VERSION = "4.0"
+APP_VERSION = "4.1"
 USER_AGENT = "ConsentBasedDirectoryResearchBot/4.0"
 MAX_PROFILES = 200
 MAX_DIRECTORY_PAGES = 60
@@ -43,7 +43,7 @@ FIELD_LABELS = {
 }
 DEFAULT_CONFIG = {
     "domain": "example.com",
-    "profile_url_pattern": r"/(profile|listing|escort|provider|member|business)/",
+    "profile_url_pattern": "",
     "profile_link_selectors": ["a[href]"],
     "directory_link_selectors": ["a[href]"],
     "fields": DEFAULT_FIELDS,
@@ -185,10 +185,14 @@ def robots_parser_for(url, cache, session):
         robots_url = f"{origin}/robots.txt"
         try:
             response = session.get(robots_url, timeout=10)
-            response.raise_for_status()
             parser = RobotFileParser()
             parser.set_url(robots_url)
-            parser.parse(response.text.splitlines())
+            if response.status_code == 404:
+                # No robots.txt file means there are no published crawl rules.
+                parser.parse([])
+            else:
+                response.raise_for_status()
+                parser.parse(response.text.splitlines())
             cache[origin] = parser
         except requests.RequestException as exc:
             cache[origin] = str(exc)
@@ -218,74 +222,163 @@ def normalize_link(href, base, domain):
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or host_for(url) != domain:
         return ""
-    if parsed.path.lower().endswith((".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".pdf", ".zip", ".mp4", ".webm")):
+    if parsed.path.lower().endswith((".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".pdf", ".zip", ".mp4", ".webm", ".css", ".js", ".xml", ".json", ".woff", ".woff2", ".ttf", ".ico")):
         return ""
     return url.rstrip("/") + ("/" if parsed.path.endswith("/") else "")
 
 
-def discover_urls(start_url, config, session, robots_cache, max_profiles, max_pages, delay, progress_callback=None):
-    domain = normalize_domain(config.get("domain"))
-    pattern_text = str(config.get("profile_url_pattern") or DEFAULT_CONFIG["profile_url_pattern"])
-    try:
-        profile_pattern = re.compile(pattern_text, re.I)
-    except re.error as exc:
-        raise ValueError(f"Invalid profile URL pattern: {exc}") from exc
+def _path_parts(url):
+    return [part for part in urlparse(url).path.split("/") if part]
 
-    link_selectors = selectors(config.get("directory_link_selectors")) or ["a[href]"]
+
+def _is_utility_path(path):
+    blocked = {
+        "login", "logout", "register", "signup", "sign-in", "account", "admin",
+        "contact", "about", "privacy", "terms", "policy", "help", "faq",
+        "cart", "checkout", "wp-admin", "feed", "tag", "author",
+    }
+    return any(part.lower() in blocked for part in _path_parts("https://local" + path))
+
+
+def _anchor_context(node):
+    bits = [
+        node.get_text(" ", strip=True),
+        str(node.get("class", "")),
+        str(node.get("id", "")),
+        str(node.get("title", "")),
+        str(node.get("aria-label", "")),
+    ]
+    parent = node
+    for _ in range(3):
+        parent = parent.parent
+        if not getattr(parent, "attrs", None):
+            break
+        bits.extend([str(parent.get("class", "")), str(parent.get("id", ""))])
+    return " ".join(bits).lower()
+
+
+def _looks_like_profile_link(node, url, profile_pattern):
+    path = urlparse(url).path
+    parts = _path_parts(url)
+    if not parts or _is_utility_path(path):
+        return False, False
+    pattern_match = bool(profile_pattern and profile_pattern.search(path))
+    context = _anchor_context(node)
+    card_hint = bool(re.search(r"profile|listing|escort|member|provider|business|person|result|item-card", context))
+    numeric_segment = any(part.isdigit() for part in parts)
+    shape_hint = len(parts) >= 3 or (len(parts) >= 2 and numeric_segment)
+    leaf = parts[-1].lower()
+    generic_leaf = leaf in {
+        "page", "pages", "category", "categories", "directory", "browse",
+        "search", "profiles", "listings", "escorts", "members", "providers",
+        "businesses", "locations", "region", "city",
+    }
+    heuristic_match = (card_hint or shape_hint) and not generic_leaf
+    return pattern_match or heuristic_match, pattern_match
+
+
+def discover_urls(start_url, config, session, robots_cache, max_profiles, max_pages, delay, progress_callback=None):
+    domain = host_for(start_url)
+    pattern_text = str(config.get("profile_url_pattern") or "").strip()
+    profile_pattern = None
+    if pattern_text:
+        try:
+            profile_pattern = re.compile(pattern_text, re.I)
+        except re.error as exc:
+            raise ValueError(f"Invalid profile URL pattern: {exc}") from exc
+
+    configured_selectors = selectors(config.get("directory_link_selectors")) or ["a[href]"]
     queue = [(start_url, 0)]
-    visited_pages = set()
+    queued = {start_url}
+    attempted = set()
+    fetched = set()
     discovered = []
+    discovered_set = set()
     diagnostics = []
-    while queue and len(visited_pages) < max_pages and len(discovered) < max_profiles:
+    stats = {
+        "pages_attempted": 0, "pages_fetched": 0, "links_examined": 0,
+        "pattern_matches": 0, "heuristic_matches": 0, "pages_skipped": 0,
+    }
+
+    while queue and len(fetched) < max_pages and len(discovered) < max_profiles:
         page_url, depth = queue.pop(0)
-        if page_url in visited_pages or depth > 4:
+        if page_url in attempted or depth > 5:
             continue
-        visited_pages.add(page_url)
+        attempted.add(page_url)
+        stats["pages_attempted"] += 1
+
         allowed, reason = allowed_by_robots(page_url, robots_cache, session)
         if not allowed:
+            stats["pages_skipped"] += 1
             diagnostics.append({"URL": page_url, "Result": "Skipped", "Reason": reason})
             continue
         try:
             html, _ = fetch_html(page_url, session, False)
             soup = BeautifulSoup(html, "html.parser")
+            fetched.add(page_url)
+            stats["pages_fetched"] += 1
         except Exception as exc:
             diagnostics.append({"URL": page_url, "Result": "Fetch error", "Reason": str(exc)})
             continue
 
-        links = []
-        for selector in link_selectors:
+        # Always inspect normal anchors, plus site-specific selector results.
+        nodes = list(soup.select("a[href]"))
+        for selector in configured_selectors:
             try:
-                links.extend(soup.select(selector))
+                nodes.extend(soup.select(selector))
             except Exception:
                 continue
-        if not links:
-            links = soup.select("a[href]")
+        unique_nodes, seen_nodes = [], set()
+        for node in nodes:
+            if node.get("href") and id(node) not in seen_nodes:
+                seen_nodes.add(id(node))
+                unique_nodes.append(node)
 
-        for node in links:
-            link = normalize_link(node.get("href"), page_url, domain)
+        extra_links = [(node, node.get("href")) for node in soup.select("link[rel~='next'][href]")]
+        extra_links.extend((node, node.get("href")) for node in unique_nodes)
+        follow_links = []
+
+        for node, href in extra_links:
+            stats["links_examined"] += 1
+            link = normalize_link(href, page_url, domain)
             if not link or link == page_url:
                 continue
-            path = urlparse(link).path
-            if profile_pattern.search(path):
-                if link not in discovered and link not in visited_pages:
-                    discovered.append(link)
-                    if len(discovered) >= max_profiles:
-                        break
-            else:
-                text_label = (node.get_text(" ", strip=True) + " " + node.get("rel", [""])[0] if node.get("rel") else node.get_text(" ", strip=True)).lower()
-                pagination = (
-                    node.get("rel") == ["next"]
-                    or bool(re.search(r"\b(next|older|more|page\s*\d+)\b", text_label))
-                    or bool(re.search(r"([?&]page=|/page/\d+)", link, re.I))
-                )
-                directory_hint = any(word in path.lower() for word in ("directory", "category", "search", "browse", "listing", "profile", "escort", "provider", "member"))
-                if (pagination or directory_hint) and link not in visited_pages and depth < 4:
-                    if all(existing[0] != link for existing in queue):
-                        queue.append((link, depth + 1))
+
+            is_candidate, pattern_match = _looks_like_profile_link(node, link, profile_pattern)
+            if is_candidate and link not in discovered_set and link not in fetched and link not in attempted:
+                discovered_set.add(link)
+                discovered.append(link)
+                if pattern_match:
+                    stats["pattern_matches"] += 1
+                else:
+                    stats["heuristic_matches"] += 1
+                if len(discovered) >= max_profiles:
+                    break
+
+            if is_candidate:
+                # Profile URLs are collected for extraction, not consumed from the
+                # limited directory-page crawl budget.
+                continue
+            if link in queued or link in attempted or depth >= 5 or _is_utility_path(urlparse(link).path):
+                continue
+            label = _anchor_context(node)
+            priority = 0 if (
+                node.get("rel") == ["next"]
+                or re.search(r"\b(next|older|more|page\s*\d+)\b", label)
+                or re.search(r"([?&]page=|/page/\d+)", link, re.I)
+            ) else (1 if re.search(r"directory|category|browse|profile|listing|escort|provider|member", link, re.I) else 2)
+            follow_links.append((priority, link, depth + 1))
+
+        for _, link, next_depth in sorted(follow_links, key=lambda item: item[0]):
+            if link not in queued and link not in attempted:
+                queued.add(link)
+                queue.append((link, next_depth))
+
         if progress_callback:
-            progress_callback(len(visited_pages), len(discovered), max_pages, max_profiles)
+            progress_callback(stats, len(discovered), max_pages, max_profiles)
         time.sleep(delay)
-    return discovered[:max_profiles], diagnostics, len(visited_pages)
+
+    return discovered[:max_profiles], diagnostics, len(fetched), stats
 
 
 def export_excel(frame, diagnostics):
@@ -305,7 +398,7 @@ def export_excel(frame, diagnostics):
 
 st.set_page_config(page_title="Consent-based Website Research Scraper", page_icon="🔎", layout="wide")
 st.title("Website Profile Research Scraper")
-st.caption(f"Version {APP_VERSION} · Automatic discovery · Maximum {MAX_PROFILES} profiles per run")
+st.caption(f"Version {APP_VERSION} · Automatic same-site link discovery · Maximum {MAX_PROFILES} profiles per run")
 
 st.warning(
     "Use only on websites and records you own or are explicitly authorised to process, with documented consent where personal information is involved. "
@@ -331,7 +424,7 @@ else:
 
 domain_input = st.text_input("Website domain", value=str(config.get("domain", "")), help="Enter the hostname only, e.g. yourdomain.com")
 config["domain"] = normalize_domain(domain_input)
-pattern = st.text_input("Profile URL pattern (regular expression)", value=str(config.get("profile_url_pattern", DEFAULT_CONFIG["profile_url_pattern"])), help="Match URL paths belonging to individual profile pages. Example: /profile/ or /listing/. Separate alternatives with |.")
+pattern = st.text_input("Optional profile URL pattern (regular expression)", value=str(config.get("profile_url_pattern", "")), help="Optional override. Leave blank to let automatic URL-shape and profile-card detection identify profile pages, including nested URLs.")
 config["profile_url_pattern"] = pattern
 
 with st.expander("Discovery and extraction selectors", expanded=False):
@@ -373,25 +466,34 @@ if run:
     discovery_progress = st.progress(0)
     discovery_status = st.empty()
 
-    def update_discovery(pages, found, page_limit, profile_limit):
-        discovery_progress.progress(min(pages / page_limit, 1.0))
-        discovery_status.write(f"Discovery: explored {pages} directory pages; found {found}/{profile_limit} profile URLs.")
+    def update_discovery(stats, found, page_limit, profile_limit):
+        discovery_progress.progress(min(stats["pages_fetched"] / page_limit, 1.0))
+        discovery_status.write(
+            f"Discovery: fetched {stats['pages_fetched']} pages; examined {stats['links_examined']} links; "
+            f"found {found}/{profile_limit} profile URLs."
+        )
 
     with st.spinner("Discovering profile pages..."):
-        profile_urls, discovery_errors, pages_visited = discover_urls(
+        profile_urls, discovery_errors, pages_visited, discovery_stats = discover_urls(
             start_url.strip(), config, session, robots_cache, int(max_profiles),
             int(max_pages), int(delay), update_discovery
         )
 
     st.subheader("Discovery results")
     a, b, c = st.columns(3)
-    a.metric("Directory pages explored", pages_visited)
+    a.metric("Pages successfully fetched", pages_visited)
     b.metric("Unique profile URLs found", len(profile_urls))
-    c.metric("Discovery issues", len(discovery_errors))
+    c.metric("Links examined", discovery_stats["links_examined"])
+    st.caption(
+        f"Attempted: {discovery_stats['pages_attempted']} · "
+        f"Pattern matches: {discovery_stats['pattern_matches']} · "
+        f"Automatic matches: {discovery_stats['heuristic_matches']} · "
+        f"Skipped by robots/access checks: {discovery_stats['pages_skipped']}"
+    )
     if profile_urls:
         st.dataframe(pd.DataFrame({"Discovered profile URL": profile_urls}), use_container_width=True)
     else:
-        st.error("No profile URLs were discovered. Check the profile URL pattern and directory link selectors for this website.")
+        st.error("No profile URLs were discovered. Check whether the site exposes profile links in its HTML, whether robots.txt permits access, and whether the page requires JavaScript or a login.")
 
     rows = []
     extraction_progress = st.progress(0)
