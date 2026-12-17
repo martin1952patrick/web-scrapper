@@ -1,5 +1,6 @@
 import io
 import json
+import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,34 +14,65 @@ from bs4 import BeautifulSoup
 
 APP_DIR = Path(__file__).parent
 CONFIG_DIR = APP_DIR / "configs"
-OUTPUT_DIR = APP_DIR / "output"
 CONFIG_DIR.mkdir(exist_ok=True)
-OUTPUT_DIR.mkdir(exist_ok=True)
+APP_VERSION = "3.0"
+USER_AGENT = "PublicBusinessDirectoryMetadataExtractor/3.0"
+MAX_URLS = 200
+TIMEOUT = (10, 30)
+RETRIES = 2
 
-APP_VERSION = "2.0"
-USER_AGENT = "ProfileMetadataExtractor/2.0 (+https://example.com/contact; authorised research)"
-
-# Collects public listing metadata and phone numbers only where the page
-# explicitly identifies the number as a business/office/company contact.
-# Do not harvest phone numbers from individual/personal profile contact fields.
-FIELD_LABELS = {
-    "display_name": "Display name",
-    "listing_badges": "Listing badges (e.g. Premium, VIP, Verified)",
-    "general_category": "General listing category",
-    "sub_location": "Sub-location / neighbourhood",
-    "estate_area": "Estate / area",
-    "city_county": "City / town / county",
+# Designed for public business/organisation directory pages, not individual
+# personal profiles. Phone numbers are retained only when clearly labelled as
+# a business/office/company contact or supplied as a business telephone field.
+FIELDS = {
+    "business_name": "Business / organisation name",
+    "category": "Business category",
+    "address": "Public business address",
+    "locality": "Town / locality",
+    "region": "County / region",
     "country": "Country",
-    "availability": "General availability category",
-    "languages": "Languages listed",
-    "services": "Services / offerings listed",
-    "business_phone": "Public business phone",
+    "business_phone": "Public business telephone",
     "rating": "Public rating",
-    "review_count": "Review count",
-    "photo_count": "Photo count",
-    "video_available": "Video available (yes/no)",
+    "review_count": "Public review count",
+    "opening_hours": "Public opening hours",
+    "photo_count": "Public image count",
+    "video_available": "Public video available",
 }
-MULTI_FIELDS = {"listing_badges", "availability", "languages", "services", "business_phone"}
+MULTI_FIELDS = {"opening_hours"}
+FALLBACK_SELECTORS = {
+    "business_name": ["h1", "[itemprop='name']", ".business-name", ".listing-name"],
+    "category": ["[itemprop='category']", ".business-category", ".category"],
+    "address": ["[itemprop='streetAddress']", "address", ".business-address"],
+    "locality": ["[itemprop='addressLocality']", ".locality", ".city"],
+    "region": ["[itemprop='addressRegion']", ".region", ".county"],
+    "country": ["[itemprop='addressCountry']", ".country"],
+    "rating": ["[itemprop='ratingValue']", "[aria-label*='rating' i]", ".rating-value"],
+    "review_count": ["[itemprop='reviewCount']", "[itemprop='ratingCount']", ".review-count"],
+    "opening_hours": ["[itemprop='openingHours']", ".opening-hours"],
+    "photo_count": ["[itemprop='image']", ".business-gallery img", ".listing-gallery img"],
+    "video_available": ["video", "iframe[src*='youtube']", "iframe[src*='vimeo']"],
+}
+BUSINESS_TYPES = {
+    "localbusiness", "organization", "corporation", "store", "restaurant",
+    "professionalservice", "automotivebusiness", "medicalbusiness",
+    "financialservice", "foodestablishment", "lodgingbusiness",
+}
+BUSINESS_PHONE_WORDS = ("business", "office", "company", "store", "shop", "branch", "telephone", "phone")
+
+
+def now_utc():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def host_for(url):
+    return (urlparse(url).hostname or "").lower().rstrip(".")
+
+
+def normalize_domain(value):
+    value = str(value or "").strip().lower()
+    if "://" in value:
+        value = urlparse(value).hostname or ""
+    return value.split("/")[0].split(":")[0].rstrip(".")
 
 
 def load_configs():
@@ -48,231 +80,391 @@ def load_configs():
     for path in sorted(CONFIG_DIR.glob("*.json")):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and data.get("domain") and isinstance(data.get("fields"), dict):
+            if isinstance(data, dict) and normalize_domain(data.get("domain")):
                 configs[path.stem] = data
         except (OSError, json.JSONDecodeError):
             continue
     return configs
 
 
-def host_for(url):
-    return (urlparse(url).hostname or "").lower().rstrip(".")
+def selector_list(value):
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    if isinstance(value, list):
+        return [str(v).strip() for v in value if str(v).strip()]
+    return []
 
 
-def robots_allowed(url, user_agent):
-    parsed = urlparse(url)
-    robots_url = f"{parsed.scheme}://{parsed.netloc}/robots.txt"
-    try:
-        response = requests.get(robots_url, headers={"User-Agent": user_agent}, timeout=10)
-        response.raise_for_status()
-        parser = RobotFileParser()
-        parser.set_url(robots_url)
-        parser.parse(response.text.splitlines())
-        return parser.can_fetch(user_agent, url), robots_url
-    except requests.RequestException:
-        # Fail closed if robots.txt cannot be checked.
-        return False, robots_url
-
-
-def extract_values(soup, selector):
-    if not selector:
-        return []
-    try:
-        elements = soup.select(selector)
-    except Exception as exc:
-        raise ValueError(f"Invalid CSS selector '{selector}': {exc}") from exc
-    values = []
-    for element in elements:
-        value = element.get_text(" ", strip=True)
-        if value and value not in values:
-            values.append(value)
-    return values
-
-
-def extract_business_phones(soup, selector):
-    """Extract only numbers with explicit business/office contact labelling."""
-    if not selector:
-        return []
-    try:
-        elements = soup.select(selector)
-    except Exception as exc:
-        raise ValueError(f"Invalid CSS selector '{selector}': {exc}") from exc
-
-    values = []
-    business_terms = ("business", "office", "company", "store", "shop", "branch")
-    for element in elements:
-        context_parts = []
-        current = element
-        # Check the selected element and nearby semantic labels, not the whole page.
-        for _ in range(3):
-            if current is None:
-                break
-            context_parts.extend([
-                str(current.get("aria-label", "")),
-                str(current.get("title", "")),
-                str(current.get("data-label", "")),
-                " ".join(current.get("class", [])) if current.get("class") else "",
-            ])
-            if current.name == "label":
-                context_parts.append(current.get_text(" ", strip=True))
-            current = current.parent
-
-        context = " ".join(context_parts).lower()
-        if not any(term in context for term in business_terms):
+def select_text(soup, selectors):
+    for selector in selector_list(selectors):
+        try:
+            nodes = soup.select(selector)
+        except Exception:
             continue
+        for node in nodes:
+            value = node.get("content") or node.get("datetime") or node.get_text(" ", strip=True)
+            if value and str(value).strip():
+                return str(value).strip()
+    return ""
 
-        value = element.get_text(" ", strip=True)
-        if not value:
-            href = element.get("href", "")
-            if href.lower().startswith("tel:"):
-                value = href[4:].strip()
-        if value and value not in values:
-            values.append(value)
+
+def iter_jsonld(soup):
+    for tag in soup.select('script[type="application/ld+json"]'):
+        raw = tag.string or tag.get_text()
+        if not raw:
+            continue
+        try:
+            data = json.loads(raw)
+        except (TypeError, json.JSONDecodeError):
+            continue
+        stack = data if isinstance(data, list) else [data]
+        while stack:
+            item = stack.pop(0)
+            if isinstance(item, list):
+                stack.extend(item)
+            elif isinstance(item, dict):
+                graph = item.get("@graph")
+                if isinstance(graph, list):
+                    stack.extend(graph)
+                yield item
+
+
+def type_names(item):
+    value = item.get("@type", [])
+    return [str(v).lower().split("/")[-1] for v in (value if isinstance(value, list) else [value])]
+
+
+def business_jsonld(soup):
+    for item in iter_jsonld(soup):
+        if set(type_names(item)) & BUSINESS_TYPES:
+            return item
+    return {}
+
+
+def jsonld_address(item):
+    address = item.get("address", {})
+    if isinstance(address, str):
+        return address
+    if not isinstance(address, dict):
+        return ""
+    parts = [address.get(k) for k in ("streetAddress", "addressLocality", "addressRegion", "postalCode", "addressCountry")]
+    return ", ".join(str(p).strip() for p in parts if p)
+
+
+def jsonld_value(item, key):
+    value = item.get(key, "")
+    if isinstance(value, dict):
+        return value.get("name") or value.get("value") or ""
+    if isinstance(value, list):
+        return " | ".join(str(v.get("name") if isinstance(v, dict) else v) for v in value if v)
+    return str(value) if value is not None else ""
+
+
+def business_phone_from_page(soup, config):
+    # Explicit selectors are still checked for semantic business context.
+    configured = selector_list(config.get("fields", {}).get("business_phone"))
+    candidates = []
+    for selector in configured + ['[itemprop="telephone"]', '[aria-label*="business phone" i]',
+                                  '[aria-label*="office phone" i]', '.business-phone', '.office-phone']:
+        try:
+            candidates.extend(soup.select(selector))
+        except Exception:
+            continue
+    found = []
+    for node in candidates:
+        parent_text = " ".join(node.parent.stripped_strings) if node.parent else ""
+        semantic = " ".join([
+            str(node.get("aria-label", "")), str(node.get("title", "")),
+            str(node.get("itemprop", "")), str(node.get("class", "")), parent_text[:300]
+        ]).lower()
+        # Exclude profile/contact-card contexts unless explicitly marked as a
+        # business/organisation contact. Do not infer permission from tel: alone.
+        if not any(word in semantic for word in BUSINESS_PHONE_WORDS):
+            continue
+        value = node.get("content") or node.get_text(" ", strip=True)
+        href = node.get("href", "")
+        if not value and href.lower().startswith("tel:"):
+            value = href[4:]
+        value = re.sub(r"\s+", " ", str(value or "")).strip()
+        if value and value not in found:
+            found.append(value)
+    return " | ".join(found)
+
+
+def meta_content(soup, *properties):
+    for prop in properties:
+        tag = soup.find("meta", attrs={"property": prop}) or soup.find("meta", attrs={"name": prop})
+        if tag and tag.get("content"):
+            return tag["content"].strip()
+    return ""
+
+
+def extract_page(soup, config):
+    fields = config.get("fields", {}) if isinstance(config.get("fields", {}), dict) else {}
+    schema = business_jsonld(soup)
+    values = {}
+
+    # Structured data is accepted only from recognised business/organisation
+    # schema types; Person/profile schema is deliberately not collected.
+    schema_map = {
+        "business_name": jsonld_value(schema, "name"),
+        "category": jsonld_value(schema, "additionalType") or jsonld_value(schema, "category"),
+        "address": jsonld_address(schema),
+        "locality": jsonld_value(schema.get("address", {}) if isinstance(schema.get("address"), dict) else {}, "addressLocality"),
+        "region": jsonld_value(schema.get("address", {}) if isinstance(schema.get("address"), dict) else {}, "addressRegion"),
+        "country": jsonld_value(schema.get("address", {}) if isinstance(schema.get("address"), dict) else {}, "addressCountry"),
+        "rating": jsonld_value(schema.get("aggregateRating", {}) if isinstance(schema.get("aggregateRating"), dict) else {}, "ratingValue"),
+        "review_count": jsonld_value(schema.get("aggregateRating", {}) if isinstance(schema.get("aggregateRating"), dict) else {}, "reviewCount"),
+        "opening_hours": jsonld_value(schema, "openingHours"),
+    }
+
+    for key, label in FIELDS.items():
+        if key == "business_phone":
+            values[label] = business_phone_from_page(soup, config)
+            continue
+        selectors = selector_list(fields.get(key)) or FALLBACK_SELECTORS.get(key, [])
+        extracted = select_text(soup, selectors)
+        if key == "photo_count":
+            count = 0
+            for selector in selectors:
+                try:
+                    count = len(soup.select(selector))
+                except Exception:
+                    continue
+                if count:
+                    break
+            values[label] = count
+            continue
+        if key == "video_available":
+            values[label] = any(bool(soup.select_one(s)) for s in selectors if _valid_selector(s, soup))
+            continue
+        values[label] = extracted or schema_map.get(key, "")
+
+    # Open Graph fallback is limited to generic site metadata; it is not used
+    # to infer or collect personal profile data.
+    if not values["Business / organisation name"]:
+        og_title = meta_content(soup, "og:site_name")
+        if og_title:
+            values["Business / organisation name"] = og_title
     return values
 
 
-def extract_field(soup, key, selector):
-    values = extract_business_phones(soup, selector) if key == "business_phone" else extract_values(soup, selector)
-    if key in MULTI_FIELDS:
-        return " | ".join(values)
-    if key == "photo_count":
-        return len(soup.select(selector)) if selector else 0
-    if key == "video_available":
-        return bool(soup.select(selector)) if selector else False
-    return values[0] if values else ""
+def _valid_selector(selector, soup):
+    try:
+        soup.select_one(selector)
+        return True
+    except Exception:
+        return False
 
 
-def extract_one(url, config, session, delay):
-    allowed, robots_url = robots_allowed(url, USER_AGENT)
+def robots_allowed(url, user_agent, cache):
+    parsed = urlparse(url)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    if origin not in cache:
+        robots_url = f"{origin}/robots.txt"
+        try:
+            response = requests.get(robots_url, headers={"User-Agent": user_agent}, timeout=10)
+            response.raise_for_status()
+            parser = RobotFileParser()
+            parser.parse(response.text.splitlines())
+            cache[origin] = (parser, robots_url, "")
+        except requests.RequestException as exc:
+            cache[origin] = (None, robots_url, str(exc))
+    parser, robots_url, error = cache[origin]
+    if parser is None:
+        return False, robots_url, f"Could not verify robots.txt: {error}"
+    return parser.can_fetch(user_agent, url), robots_url, ""
+
+
+def render_html(url, session, use_browser):
+    last_error = None
+    for attempt in range(RETRIES + 1):
+        try:
+            response = session.get(url, timeout=TIMEOUT)
+            response.raise_for_status()
+            ctype = response.headers.get("Content-Type", "").lower()
+            if "text/html" not in ctype:
+                raise ValueError(f"Expected HTML; server returned {ctype or 'unknown content type'}")
+            return response.text, "requests"
+        except requests.RequestException as exc:
+            last_error = exc
+            if attempt < RETRIES:
+                time.sleep(1.5 * (attempt + 1))
+    if use_browser:
+        try:
+            from playwright.sync_api import sync_playwright
+            with sync_playwright() as p:
+                browser = p.chromium.launch(headless=True)
+                page = browser.new_page(user_agent=USER_AGENT)
+                page.goto(url, wait_until="domcontentloaded", timeout=45000)
+                page.wait_for_timeout(1200)
+                html = page.content()
+                browser.close()
+                return html, "playwright"
+        except Exception as exc:
+            raise RuntimeError(
+                f"HTTP fetch failed ({last_error}); browser fallback unavailable/failed ({exc}). "
+                "Install Playwright and Chromium with: pip install playwright && playwright install chromium"
+            ) from exc
+    raise last_error
+
+
+def extract_one(url, config, session, robots_cache, delay, use_browser):
+    allowed, robots_url, robots_error = robots_allowed(url, USER_AGENT, robots_cache)
     if not allowed:
         return {
-            "Source URL": url,
-            "Fetched at (UTC)": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "Extraction status": f"Skipped: robots.txt disallows access or could not be checked ({robots_url})",
+            "Source URL": url, "Fetched at (UTC)": now_utc(),
+            "Fetch method": "", "Extraction status": "Skipped - robots policy",
+            "Diagnostic": robots_error or f"robots.txt disallows this URL ({robots_url})",
         }
-
-    response = session.get(url, timeout=20)
-    response.raise_for_status()
-    content_type = response.headers.get("Content-Type", "")
-    if "text/html" not in content_type.lower():
-        raise ValueError(f"Expected an HTML page, received: {content_type or 'unknown content type'}")
-
-    soup = BeautifulSoup(response.text, "html.parser")
+    html, method = render_html(url, session, use_browser)
+    soup = BeautifulSoup(html, "html.parser")
+    values = extract_page(soup, config)
+    populated = sum(v not in ("", None, 0, False) for v in values.values())
+    total = len(values)
+    if populated == total:
+        status = "OK"
+    elif populated:
+        status = "Partial"
+    else:
+        status = "No listing data extracted"
     row = {
-        "Source URL": url,
-        "Fetched at (UTC)": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "Extraction status": "OK",
+        "Source URL": url, "Fetched at (UTC)": now_utc(),
+        "Fetch method": method, "Extraction status": status,
+        "Fields populated": f"{populated}/{total}",
+        "Diagnostic": "" if populated else "Page fetched, but no supported business/organisation fields matched. Check selectors, page structure, or browser rendering.",
     }
-    configured_fields = config.get("fields", {})
-    for key, label in FIELD_LABELS.items():
-        selector = configured_fields.get(key, "")
-        row[label] = extract_field(soup, key, selector)
-
+    row.update(values)
+    for label, value in values.items():
+        row[f"{label} - extracted"] = value not in ("", None, 0, False)
     time.sleep(delay)
     return row
 
 
-st.set_page_config(page_title="Public Listing Metadata Extractor", page_icon="📋", layout="wide")
-st.title("Public Listing Metadata Extractor")
-st.caption("Collects a consistent set of non-sensitive metadata from websites you are authorised to access.")
+def read_urls(uploaded, pasted):
+    urls = []
+    if uploaded is not None:
+        name = uploaded.name.lower()
+        if name.endswith(".csv"):
+            frame = pd.read_csv(uploaded)
+        else:
+            frame = pd.read_excel(uploaded)
+        column = next((c for c in frame.columns if str(c).strip().lower() in {"url", "website", "link"}), None)
+        if column is None:
+            raise ValueError("Input file must contain a URL, Website, or Link column.")
+        urls.extend(frame[column].dropna().astype(str).tolist())
+    urls.extend(line.strip() for line in pasted.splitlines() if line.strip())
+    cleaned = []
+    for value in urls:
+        value = value.strip()
+        if value and value not in cleaned:
+            cleaned.append(value)
+    return cleaned
+
+
+def export_excel(frame):
+    buffer = io.BytesIO()
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        frame.to_excel(writer, index=False, sheet_name="Business listings")
+        ws = writer.sheets["Business listings"]
+        ws.freeze_panes = "A2"
+        ws.auto_filter.ref = ws.dimensions
+        for column in ws.columns:
+            width = min(max(len(str(cell.value or "")) for cell in column) + 2, 55)
+            ws.column_dimensions[column[0].column_letter].width = max(width, 12)
+    buffer.seek(0)
+    return buffer.getvalue()
+
+
+st.set_page_config(page_title="Business Directory Metadata Extractor", page_icon="📋", layout="wide")
+st.title("Business Directory Metadata Extractor")
+st.caption(f"Version {APP_VERSION} · Public business/organisation metadata · Maximum {MAX_URLS} URLs per run")
 
 configs = load_configs()
 if not configs:
-    st.warning("No valid site configurations found. Add a JSON file under the configs folder.")
+    st.error("No valid configuration found. Add a JSON file under configs/ with a domain.")
     st.stop()
 
-site = st.selectbox("Choose website configuration", list(configs.keys()))
+site = st.selectbox("Website configuration", list(configs))
 config = configs[site]
-configured_domain = str(config.get("domain", "")).lower().strip()
-st.write("Configured domain:", configured_domain)
-
+domain = normalize_domain(config.get("domain"))
+st.write("Configured domain:", domain)
 st.info(
-    "Use only sites and data for which you have permission and a lawful basis. "
-    "The extractor collects public listing metadata and explicitly labelled business/office phone "
-    "numbers only. It does not harvest phone numbers from individual/personal profile contact fields, "
-    "email addresses, personal demographics, ethnicity, intimate/body details, explicit service "
-    "descriptions, or profile media. It does not log in or bypass CAPTCHAs, "
-    "paywalls, access controls, or rate limits. robots.txt is checked for every page."
+    "This tool is intended for public business and organisation directory pages. "
+    "It does not collect individual personal-profile contact numbers, personal demographics, "
+    "intimate details, or profile-level service descriptions. It does not log in, bypass CAPTCHAs, "
+    "paywalls, access controls, or robots.txt restrictions. A telephone number is included only "
+    "when the page clearly identifies it as a business/office/company contact."
 )
 
-with st.expander("Fields this extractor can collect", expanded=False):
-    st.write(", ".join(FIELD_LABELS.values()))
+with st.expander("Supported output fields", expanded=False):
+    st.write(", ".join(FIELDS.values()))
 
-uploaded = st.file_uploader("Upload a CSV or Excel file containing a URL column", type=["csv", "xlsx"])
-pasted = st.text_area("Or paste authorised profile/listing URLs (one per line)", height=130)
-delay = st.slider("Delay between pages (seconds)", min_value=3, max_value=20, value=7)
+uploaded = st.file_uploader("Upload CSV or Excel with a URL column", type=["csv", "xlsx"])
+pasted = st.text_area("Or paste URLs (one per line)", height=130)
+delay = st.slider("Delay between pages (seconds)", min_value=2, max_value=20, value=5)
+use_browser = st.checkbox("Enable optional JavaScript rendering fallback (Playwright)", value=False)
 run = st.button("Start extraction", type="primary")
 
 if run:
-    urls = []
     try:
-        if uploaded:
-            input_df = pd.read_csv(uploaded) if uploaded.name.lower().endswith(".csv") else pd.read_excel(uploaded)
-            url_column = next((col for col in input_df.columns if str(col).strip().lower() == "url"), None)
-            if url_column is None:
-                st.error("Input file must contain a column named URL.")
-                st.stop()
-            urls.extend(input_df[url_column].dropna().astype(str).tolist())
+        urls = read_urls(uploaded, pasted)
     except Exception as exc:
-        st.error(f"Could not read the uploaded file: {exc}")
+        st.error(f"Could not read input: {exc}")
         st.stop()
-
-    urls.extend(line.strip() for line in pasted.splitlines() if line.strip())
-    urls = list(dict.fromkeys(urls))
     if not urls:
-        st.error("Upload a URL file or paste at least one URL.")
+        st.error("Add at least one URL.")
         st.stop()
-
-    expected_host = configured_domain.removeprefix("https://").removeprefix("http://").split("/")[0].lower()
-    invalid = [url for url in urls if urlparse(url).scheme not in {"http", "https"} or host_for(url) != expected_host]
+    if len(urls) > MAX_URLS:
+        st.error(f"Maximum {MAX_URLS} URLs per run. Your input contains {len(urls)} unique URLs.")
+        st.stop()
+    invalid = [u for u in urls if urlparse(u).scheme not in {"http", "https"} or host_for(u) != domain]
     if invalid:
-        st.error(f"{len(invalid)} URL(s) do not match the configured host ({expected_host}). Check the URLs and site configuration.")
+        st.error(f"{len(invalid)} URL(s) do not match the configured domain ({domain}). Correct the URLs or select the right configuration.")
         st.stop()
 
     session = requests.Session()
     session.headers.update({"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"})
-    results = []
+    robots_cache = {}
+    rows = []
     progress = st.progress(0)
-    status = st.empty()
-    for index, url in enumerate(urls, start=1):
-        status.write(f"Processing {index}/{len(urls)}")
+    status_line = st.empty()
+    for i, url in enumerate(urls, start=1):
+        status_line.write(f"Processing {i}/{len(urls)} · {url}")
         try:
-            results.append(extract_one(url, config, session, delay))
+            rows.append(extract_one(url, config, session, robots_cache, delay, use_browser))
         except Exception as exc:
-            results.append({
-                "Source URL": url,
-                "Fetched at (UTC)": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "Extraction status": f"Error: {type(exc).__name__}: {exc}",
+            rows.append({
+                "Source URL": url, "Fetched at (UTC)": now_utc(),
+                "Fetch method": "", "Extraction status": "Fetch/extraction error",
+                "Fields populated": "0/0",
+                "Diagnostic": f"{type(exc).__name__}: {exc}",
             })
-        progress.progress(index / len(urls))
+        progress.progress(i / len(urls))
 
-    output_df = pd.DataFrame(results)
-    excel_buffer = io.BytesIO()
-    with pd.ExcelWriter(excel_buffer, engine="openpyxl") as writer:
-        output_df.to_excel(writer, index=False, sheet_name="Listings")
-        worksheet = writer.sheets["Listings"]
-        worksheet.freeze_panes = "A2"
-        worksheet.auto_filter.ref = worksheet.dimensions
-        for column in worksheet.columns:
-            width = min(max(len(str(cell.value or "")) for cell in column) + 2, 55)
-            worksheet.column_dimensions[column[0].column_letter].width = width
-    excel_buffer.seek(0)
+    output = pd.DataFrame(rows)
+    status_counts = output["Extraction status"].value_counts().to_dict()
+    populated_cols = [c for c in FIELDS.values() if c in output.columns]
+    summary = pd.DataFrame({
+        "Field": populated_cols,
+        "Records populated": [int(output[c].apply(lambda v: v not in ("", None, 0, False) and not pd.isna(v)).sum()) for c in populated_cols],
+        "Records empty": [int(output[c].apply(lambda v: v in ("", None, 0, False) or pd.isna(v)).sum()) for c in populated_cols],
+    })
+    st.subheader("Extraction results")
+    a, b, c = st.columns(3)
+    a.metric("URLs processed", len(output))
+    b.metric("Records with data", int((output["Extraction status"].isin(["OK", "Partial"])).sum()))
+    c.metric("No data / errors", int((~output["Extraction status"].isin(["OK", "Partial"])).sum()))
+    st.write("Status breakdown:", status_counts)
+    st.dataframe(output, use_container_width=True)
+    st.subheader("Field-by-field report")
+    st.dataframe(summary, use_container_width=True)
 
-    csv_data = output_df.to_csv(index=False).encode("utf-8-sig")
-    st.success(f"Finished processing {len(urls)} URL(s).")
-    left, right = st.columns(2)
-    with left:
-        st.download_button(
-            "Download Excel workbook",
-            data=excel_buffer,
-            file_name=f"{site}_listing_metadata.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        )
-    with right:
-        st.download_button(
-            "Download CSV",
-            data=csv_data,
-            file_name=f"{site}_listing_metadata.csv",
-            mime="text/csv",
-        )
-    st.dataframe(output_df, use_container_width=True)
+    safe_site = re.sub(r"[^a-zA-Z0-9_-]+", "_", site)
+    st.download_button("Download Excel workbook", data=export_excel(output),
+                       file_name=f"{safe_site}_business_metadata.xlsx",
+                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    st.download_button("Download CSV", data=output.to_csv(index=False).encode("utf-8-sig"),
+                       file_name=f"{safe_site}_business_metadata.csv", mime="text/csv")
+    st.download_button("Download field report CSV", data=summary.to_csv(index=False).encode("utf-8-sig"),
+                       file_name=f"{safe_site}_field_report.csv", mime="text/csv")
