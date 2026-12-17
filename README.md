@@ -5,7 +5,9 @@ A Streamlit application for discovering and extracting profile records from webs
 ## Features
 
 - Start from a homepage or directory URL; no need to paste every profile URL.
-- Follows same-domain directory/category links and pagination, with configurable profile URL matching.
+- Crawls same-host internal links and pagination across different URL structures; profile URL regex is optional rather than required.
+- Detects likely profile links using URL depth, numeric ID segments, and profile-card/link context, so nested paths do not need a fixed keyword.
+- Reports attempted/fetched pages, links examined, regex matches, automatic matches, robots/access skips, and fetch errors separately.
 - Deduplicates profile URLs and processes up to 200 profiles per run.
 - Per-website JSON configurations for discovery patterns and CSS selectors.
 - Extracts display name, category, location, description, services, phone, languages, rating, review count, photo count, and video availability.
@@ -31,7 +33,7 @@ streamlit run app.py
 1. Select **Add / edit website**.
 2. Enter a configuration name and the website hostname.
 3. Enter a homepage or directory URL.
-4. Set the **Profile URL pattern** so it matches individual profile URLs on that website. For example, if individual profile pages use `/profile/`, use `/profile/`; if they use `/listing/`, use `/listing/`.
+4. The **Profile URL pattern** is optional. Leave it blank to use automatic detection across different URL structures. If the site has a reliable profile path, you may add a regex as an additional match rule; it is not the only way a profile link can be discovered.
 5. Expand **Discovery and extraction selectors** and adjust the CSS selectors to match the website's directory links and profile-page fields.
 6. Save the configuration. It will be available in the saved website list next time.
 7. Confirm that you own the site or have written authorisation and the required consent, then click **Discover and extract profiles**.
@@ -39,13 +41,14 @@ streamlit run app.py
 ## Discovery behaviour
 
 - Only same-host HTTP/HTTPS links are followed.
-- Profile links are identified by the configured regular expression against the URL path.
-- Directory/category/search links and pagination links are explored up to the configured page limit and crawl depth.
+- Same-host internal links are explored up to the configured page limit and crawl depth; common account, admin, and utility paths are skipped.
+- Profile candidates are identified by the optional regular expression OR automatic URL-shape/profile-card heuristics. Deeply nested paths and numeric-ID paths are supported.
+- Pagination links are prioritised. Duplicate URLs are removed before processing.
 - Duplicate profile URLs are removed.
 - A run is capped at 200 profile URLs.
-- If zero profiles are found, review the URL pattern and directory-link selectors. The discovery diagnostics show pages that could not be processed.
+- If zero profiles are found, check the fetched-page and links-examined counters first. A site that builds links only with JavaScript, requires a login, or blocks the crawler may not expose discoverable profile URLs in its public HTML. The scraper does not bypass those restrictions.
 
-The generic defaults are starting points, not guaranteed selectors for every website. Each site has a different HTML structure, so tune its saved configuration and test a small run before processing the full 200.
+Automatic discovery supports varied URL patterns, but no crawler can guarantee discovery on every site: JavaScript-only navigation and inaccessible pages require an authorised browser-based workflow. Test a small run and review the discovery report before processing the full 200.
 
 ## Output fields
 
