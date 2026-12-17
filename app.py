@@ -13,11 +13,13 @@ import streamlit as st
 from bs4 import BeautifulSoup
 from openpyxl.drawing.image import Image as XLImage
 from PIL import Image as PILImage
+import phonenumbers
+from phonenumbers import PhoneNumberType
 
 APP_DIR = Path(__file__).parent
 CONFIG_DIR = APP_DIR / "configs"
 CONFIG_DIR.mkdir(exist_ok=True)
-APP_VERSION = "4.2"
+APP_VERSION = "4.3"
 USER_AGENT = "ConsentBasedDirectoryResearchBot/4.0"
 MAX_PROFILES = 200
 MAX_DIRECTORY_PAGES = 60
@@ -38,7 +40,7 @@ DEFAULT_FIELDS = {
     "phone": ["a[href^='tel:']", "[itemprop='telephone']", ".phone", ".contact-phone"],
     "rating": ["[itemprop='ratingValue']", ".rating", ".rating-value"],
     "review_count": ["[itemprop='reviewCount']", "[itemprop='ratingCount']", ".review-count"],
-    "photos": [".profile-gallery img", ".listing-gallery img", ".gallery img", ".photos img", "[itemprop='image']"],
+    "photos": [".profile-gallery img", ".listing-gallery img", ".profile-photo", ".profile-image", "[itemprop='image']", "meta[property='og:image']"],
     "video_available": ["video", "iframe[src*='youtube']", "iframe[src*='vimeo']"],
 }
 FIELD_LABELS = {
@@ -62,9 +64,9 @@ PROFILE_COLUMNS = [
     "Estate / area", "City / town / county", "Country",
     "General availability category", "Languages listed", "Services / offerings listed",
     "Public business phone", "Public rating", "Review count", "Photo count",
-    "Video available (yes/no)",
+    "Video available (yes/no)", "Photos",
 ]
-PHOTO_SELECTORS = [".profile-gallery img", ".listing-gallery img", ".gallery img", ".photos img", "[itemprop='image']"]
+PHOTO_SELECTORS = [".profile-gallery img", ".listing-gallery img", ".profile-photo", ".profile-image", "[itemprop='image']", "meta[property='og:image']"]
 MAX_PHOTOS_PER_PROFILE = 10
 MAX_IMAGE_BYTES = 2 * 1024 * 1024
 MAX_WORKBOOK_IMAGE_BYTES = 25 * 1024 * 1024
@@ -74,6 +76,7 @@ DEFAULT_CONFIG = {
     "profile_link_selectors": ["a[href]"],
     "directory_link_selectors": ["a[href]"],
     "fields": DEFAULT_FIELDS,
+    "phone_region": "KE",
 }
 
 
@@ -149,6 +152,51 @@ def select_values(soup, selector_list):
     return found
 
 
+def _phone_region(country_value, fallback_region="KE"):
+    value = str(country_value or "").strip().lower()
+    aliases = {
+        "kenya": "KE", "tanzania": "TZ", "uganda": "UG", "rwanda": "RW",
+        "burundi": "BI", "south sudan": "SS", "nigeria": "NG", "ghana": "GH",
+        "south africa": "ZA", "united kingdom": "GB", "uk": "GB",
+        "united states": "US", "usa": "US", "india": "IN",
+        "united arab emirates": "AE", "uae": "AE",
+    }
+    if len(value) == 2 and value.isalpha():
+        return value.upper()
+    return aliases.get(value, str(fallback_region or "").strip().upper() or None)
+
+
+def extract_one_mobile_phone(soup, configured_selectors, country_value, fallback_region="KE"):
+    """Return one verified mobile number from explicit public contact fields only."""
+    region = _phone_region(country_value, fallback_region)
+    values = []
+    for selector in selectors(configured_selectors):
+        try:
+            nodes = soup.select(selector)
+        except Exception:
+            continue
+        for node in nodes:
+            raw = node.get("href", "") if node.name == "a" else ""
+            value = raw[4:] if raw.lower().startswith("tel:") else node_value(node)
+            value = re.sub(r"\s+", " ", str(value or "")).strip()
+            if value and value not in values:
+                values.append(value)
+
+    for value in values:
+        try:
+            for match in phonenumbers.PhoneNumberMatcher(value, region):
+                number = match.number
+                if not phonenumbers.is_valid_number(number):
+                    continue
+                # Exclude landlines and ambiguous fixed-line/mobile ranges.
+                if phonenumbers.number_type(number) != PhoneNumberType.MOBILE:
+                    continue
+                return phonenumbers.format_number(number, phonenumbers.PhoneNumberFormat.E164)
+        except (phonenumbers.NumberParseException, ValueError):
+            continue
+    return ""
+
+
 def _text_values(soup, selector_list):
     values = select_values(soup, selector_list)
     return "; ".join(values)
@@ -162,7 +210,8 @@ def _photo_urls(soup, page_url, configured_selectors):
         except Exception:
             continue
         for node in nodes:
-            raw = node.get("src") or node.get("data-src") or node.get("data-lazy-src")
+            raw = (node.get("src") or node.get("data-src") or node.get("data-lazy-src")
+                   or node.get("data-original") or node.get("content"))
             if not raw and node.get("srcset"):
                 raw = str(node.get("srcset")).split(",")[0].strip().split(" ")[0]
             if not raw:
@@ -212,9 +261,13 @@ def download_profile_photos(url, html, config, session, robots_cache):
             if not chunks:
                 continue
             data = b"".join(chunks)
-            # Validate and normalize the image before embedding it in an XLSX workbook.
+            # Normalize to a broadly supported JPEG for reliable Excel embedding.
             with PILImage.open(io.BytesIO(data)) as im:
-                im.verify()
+                im.seek(0)
+                normalized = im.convert("RGB")
+                image_buffer = io.BytesIO()
+                normalized.save(image_buffer, format="JPEG", quality=88, optimize=True)
+                data = image_buffer.getvalue()
             downloaded.append({
                 "Source URL": url,
                 "Image URL": image_url,
@@ -235,12 +288,14 @@ def extract_profile(url, html, config, fetch_method, photo_count):
     result["Fetched at (UTC)"] = now_utc()
     values_found = 0
     for key, label in FIELD_LABELS.items():
-        vals = _text_values(soup, configured.get(key) or DEFAULT_FIELDS[key])
         if key == "phone":
-            vals = "; ".join(
-                value for value in vals.split("; ")
-                if re.search(r"\+?[\d\s().-]{7,}", value)
+            vals = extract_one_mobile_phone(
+                soup, configured.get(key) or DEFAULT_FIELDS[key],
+                _text_values(soup, configured.get("country") or DEFAULT_FIELDS["country"]),
+                config.get("phone_region", "KE"),
             )
+        else:
+            vals = _text_values(soup, configured.get(key) or DEFAULT_FIELDS[key])
         result[label] = vals
         if vals:
             values_found += 1
@@ -483,26 +538,45 @@ def discover_urls(start_url, config, session, robots_cache, max_profiles, max_pa
 def export_excel(frame, diagnostics, photos):
     buffer = io.BytesIO()
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-        # Keep the Profiles sheet to the agreed 18-column master schema.
-        frame.reindex(columns=PROFILE_COLUMNS).to_excel(writer, index=False, sheet_name="Profiles")
+        # Profiles is the master dataset; column S contains that profile's primary photo.
+        profile_frame = frame.reindex(columns=PROFILE_COLUMNS).copy()
+        profile_frame["Photos"] = ""
+        profile_frame.to_excel(writer, index=False, sheet_name="Profiles")
         diagnostics.to_excel(writer, index=False, sheet_name="Discovery report")
-        photo_rows = []
-        for photo in photos:
-            photo_rows.append({
-                "Source URL": photo["Source URL"],
-                "Image URL": photo["Image URL"],
-                "Photo number": photo["Photo number"],
-                "Photo": "",
-            })
+        photo_rows = [{
+            "Source URL": photo["Source URL"],
+            "Image URL": photo["Image URL"],
+            "Photo number": photo["Photo number"],
+            "Photo": "",
+        } for photo in photos]
         pd.DataFrame(photo_rows, columns=["Source URL", "Image URL", "Photo number", "Photo"]).to_excel(
             writer, index=False, sheet_name="Photos"
         )
+
         for ws in writer.book.worksheets:
             ws.freeze_panes = "A2"
             ws.auto_filter.ref = ws.dimensions
             for col in ws.columns:
                 width = min(max(len(str(c.value or "")) for c in col) + 2, 55)
                 ws.column_dimensions[col[0].column_letter].width = max(width, 12)
+
+        profile_ws = writer.book["Profiles"]
+        profile_ws.column_dimensions["S"].width = 24
+        primary_by_profile = {}
+        for photo in photos:
+            primary_by_profile.setdefault(photo["Source URL"], photo)
+        for row_index, profile in enumerate(profile_frame.to_dict("records"), start=2):
+            primary = primary_by_profile.get(profile.get("Source URL"))
+            if not primary:
+                continue
+            try:
+                image = XLImage(io.BytesIO(primary["Image bytes"]))
+                image.width = 120
+                image.height = 90
+                profile_ws.add_image(image, f"S{row_index}")
+                profile_ws.row_dimensions[row_index].height = 72
+            except (OSError, ValueError, TypeError):
+                profile_ws.cell(row=row_index, column=19, value="Image unavailable")
 
         photo_ws = writer.book["Photos"]
         photo_ws.column_dimensions["A"].width = 48
@@ -560,6 +634,8 @@ with st.expander("Discovery and extraction selectors", expanded=False):
         default_value = "\n".join(selectors(config.get("fields", {}).get(key)) or DEFAULT_FIELDS[key])
         edited = st.text_area(f"{label} selectors", value=default_value, height=65, key=f"field_{key}_{config_name}")
         config.setdefault("fields", {})[key] = [x.strip() for x in edited.splitlines() if x.strip()]
+    phone_region = st.text_input("Default phone country (ISO code)", value=str(config.get("phone_region", "KE")), max_chars=2, help="Used only when a contact number is local and the profile does not identify its country. Example: KE for Kenya.")
+    config["phone_region"] = phone_region.strip().upper()
     photo_defaults = "\n".join(selectors(config.get("fields", {}).get("photos")) or PHOTO_SELECTORS)
     photo_selectors_text = st.text_area("Photo gallery image selectors", value=photo_defaults, height=75, help="Target the listing's own gallery, not avatars, logos or unrelated page images.")
     config.setdefault("fields", {})["photos"] = [x.strip() for x in photo_selectors_text.splitlines() if x.strip()]
@@ -667,8 +743,8 @@ if run:
         st.success("No discovery-page errors recorded.")
     if all_photos:
         st.caption(f"{len(all_photos)} gallery photos downloaded. They will be embedded as actual images in the Photos worksheet of the Excel workbook.")
-    st.caption("Photo downloads are limited to 10 gallery images per profile, 2 MB per image and 25 MB total per workbook to keep Excel files practical.")
+    st.caption("One verified mobile number maximum is recorded per profile. The primary downloaded profile image is embedded in column S; other downloaded gallery images remain in the Photos worksheet. Photo downloads are limited to 10 images per profile, 2 MB per image and 25 MB total per workbook.")
     safe = re.sub(r"[^a-zA-Z0-9_-]+", "_", config_name)
-    st.download_button("Download Excel report (with embedded photos)", data=export_excel(output, diagnostics, all_photos), file_name=f"{safe}_profile_research.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    st.download_button("Download Excel report (photos in column S)", data=export_excel(output, diagnostics, all_photos), file_name=f"{safe}_profile_research.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     st.download_button("Download profiles CSV", data=output.to_csv(index=False).encode("utf-8-sig"), file_name=f"{safe}_profiles.csv", mime="text/csv")
     st.download_button("Download discovery diagnostics CSV", data=diagnostics.to_csv(index=False).encode("utf-8-sig"), file_name=f"{safe}_discovery_diagnostics.csv", mime="text/csv")
