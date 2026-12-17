@@ -216,6 +216,19 @@ def _photo_urls(soup, page_url, configured_selectors):
                 raw = str(node.get("srcset")).split(",")[0].strip().split(" ")[0]
             if not raw:
                 continue
+            image_context = " ".join([
+                str(node.get("alt", "")), str(node.get("title", "")),
+                str(node.get("class", "")), str(node.get("id", "")), str(raw),
+            ]).lower()
+            if re.search(r"logo|avatar|placeholder|default[-_ ]?image|sprite|favicon|icon|banner|flag|social", image_context):
+                continue
+            try:
+                width = int(node.get("width") or 0)
+                height = int(node.get("height") or 0)
+                if (width and width < 80) or (height and height < 80):
+                    continue
+            except (TypeError, ValueError):
+                pass
             image_url = urljoin(page_url, raw.strip())
             parsed = urlparse(image_url)
             if parsed.scheme not in {"http", "https"} or image_url.startswith("data:"):
