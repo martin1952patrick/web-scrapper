@@ -388,7 +388,9 @@ if not configs:
 site = st.selectbox("Website configuration", list(configs))
 config = configs[site]
 domain = normalize_domain(config.get("domain"))
-st.write("Configured domain:", domain)
+domain_input = st.text_input("Website domain for this run", value=domain, help="Enter the exact hostname, for example directory.example. The URLs submitted below must belong to this host.")
+domain = normalize_domain(domain_input)
+st.write("Active domain:", domain)
 st.info(
     "This tool is intended for public business and organisation directory pages. "
     "It does not collect individual personal-profile contact numbers, personal demographics, "
