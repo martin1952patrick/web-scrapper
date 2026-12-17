@@ -57,7 +57,7 @@ BUSINESS_TYPES = {
     "professionalservice", "automotivebusiness", "medicalbusiness",
     "financialservice", "foodestablishment", "lodgingbusiness",
 }
-BUSINESS_PHONE_WORDS = ("business", "office", "company", "store", "shop", "branch", "telephone", "phone")
+BUSINESS_PHONE_WORDS = ("business", "office", "company", "organisation", "organization", "store", "shop", "branch")
 
 
 def now_utc():
@@ -220,7 +220,7 @@ def extract_page(soup, config):
 
     for key, label in FIELDS.items():
         if key == "business_phone":
-            values[label] = business_phone_from_page(soup, config)
+            values[label] = business_phone_from_page(soup, config) or jsonld_value(schema, "telephone")
             continue
         selectors = selector_list(fields.get(key)) or FALLBACK_SELECTORS.get(key, [])
         extracted = select_text(soup, selectors)
