@@ -13,13 +13,26 @@ import streamlit as st
 from bs4 import BeautifulSoup
 from openpyxl.drawing.image import Image as XLImage
 from PIL import Image as PILImage
+
+# OCR is optional: if the system Tesseract executable is not installed, images
+# are left untouched rather than being blurred, cropped, or aggressively edited.
+try:
+    import cv2
+    import numpy as np
+    import pytesseract
+    WATERMARK_OCR_AVAILABLE = True
+except ImportError:
+    cv2 = None
+    np = None
+    pytesseract = None
+    WATERMARK_OCR_AVAILABLE = False
 import phonenumbers
 from phonenumbers import PhoneNumberType
 
 APP_DIR = Path(__file__).parent
 CONFIG_DIR = APP_DIR / "configs"
 CONFIG_DIR.mkdir(exist_ok=True)
-APP_VERSION = "4.3"
+APP_VERSION = "4.4"
 USER_AGENT = "ConsentBasedDirectoryResearchBot/4.0"
 MAX_PROFILES = 200
 MAX_DIRECTORY_PAGES = 60
@@ -77,6 +90,8 @@ DEFAULT_CONFIG = {
     "directory_link_selectors": ["a[href]"],
     "fields": DEFAULT_FIELDS,
     "phone_region": "KE",
+    "remove_owned_watermarks": False,
+    "owned_watermark_terms": ["nairobispot.com", "nairobisport.com"],
 }
 
 
@@ -240,7 +255,78 @@ def _photo_urls(soup, page_url, configured_selectors):
     return urls
 
 
-def download_profile_photos(url, html, config, session, robots_cache, remaining_workbook_bytes=MAX_WORKBOOK_IMAGE_BYTES):
+
+def remove_owned_watermark(image_bytes, watermark_terms, enabled=True):
+    """Conservatively inpaint only OCR-detected, explicitly configured owned watermark text.
+
+    The source bytes are never modified. If OCR is unavailable, detection is weak,
+    or a detected region is unusually large, the original image is returned.
+    """
+    if not enabled or not WATERMARK_OCR_AVAILABLE or not watermark_terms:
+        return image_bytes, "unchanged"
+    try:
+        with PILImage.open(io.BytesIO(image_bytes)) as source:
+            source.load()
+            rgb = source.convert("RGB")
+        width, height = rgb.size
+        if width < 160 or height < 120:
+            return image_bytes, "unchanged - image too small"
+        image = cv2.cvtColor(np.array(rgb), cv2.COLOR_RGB2BGR)
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        # Upscale modestly to improve recognition of small corner marks.
+        scale = 2 if max(width, height) < 1800 else 1
+        work = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC) if scale > 1 else gray
+        data = pytesseract.image_to_data(
+            work, config="--oem 3 --psm 11",
+            output_type=pytesseract.Output.DICT
+        )
+        terms = [re.sub(r"[^a-z0-9]", "", str(term).lower()) for term in watermark_terms if str(term).strip()]
+        terms = [term for term in terms if len(term) >= 5]
+        if not terms:
+            return image_bytes, "unchanged - no valid watermark terms"
+        mask = np.zeros((height, width), dtype=np.uint8)
+        matched = 0
+        for i, raw_text in enumerate(data.get("text", [])):
+            normalized = re.sub(r"[^a-z0-9]", "", str(raw_text).lower())
+            try:
+                confidence = float(data["conf"][i])
+            except (ValueError, TypeError, KeyError):
+                continue
+            if confidence < 62 or not normalized:
+                continue
+            if not any(term in normalized or normalized in term for term in terms):
+                continue
+            x = int(data["left"][i] / scale)
+            y = int(data["top"][i] / scale)
+            w = max(1, int(data["width"][i] / scale))
+            h = max(1, int(data["height"][i] / scale))
+            # A very large box is likely ordinary page text, not a small watermark.
+            if w * h > width * height * 0.12:
+                continue
+            pad = max(2, min(5, int(min(width, height) * 0.003)))
+            x1, y1 = max(0, x-pad), max(0, y-pad)
+            x2, y2 = min(width, x+w+pad), min(height, y+h+pad)
+            mask[y1:y2, x1:x2] = 255
+            matched += 1
+        if not matched:
+            return image_bytes, "unchanged - no confident match"
+        # Refuse broad masks: a mistaken OCR match must not damage a large image area.
+        if cv2.countNonZero(mask) > width * height * 0.025:
+            return image_bytes, "unchanged - detected area too large"
+        restored = cv2.inpaint(image, mask, 3, cv2.INPAINT_TELEA)
+        output = io.BytesIO()
+        PILImage.fromarray(cv2.cvtColor(restored, cv2.COLOR_BGR2RGB)).save(
+            output, format="JPEG", quality=94, optimize=True
+        )
+        return output.getvalue(), f"processed ({matched} detected text region(s))"
+    except Exception:
+        # Quality-first fallback: never fail a scrape or replace an image with a
+        # questionable restoration.
+        return image_bytes, "unchanged - processing error"
+
+
+def download_profile_photos(url, html, config, session, robots_cache, remaining_workbook_bytes=MAX_WORKBOOK_IMAGE_BYTES,
+                            remove_watermarks=False, watermark_terms=None):
     soup = BeautifulSoup(html, "html.parser")
     configured = config.get("fields", {}) if isinstance(config.get("fields"), dict) else {}
     urls = _photo_urls(soup, url, configured.get("photos"))
@@ -280,8 +366,11 @@ def download_profile_photos(url, html, config, session, robots_cache, remaining_
                 im.seek(0)
                 normalized = im.convert("RGB")
                 image_buffer = io.BytesIO()
-                normalized.save(image_buffer, format="JPEG", quality=88, optimize=True)
+                normalized.save(image_buffer, format="JPEG", quality=92, optimize=True)
                 data = image_buffer.getvalue()
+            data, watermark_status = remove_owned_watermark(
+                data, watermark_terms or [], enabled=remove_watermarks
+            )
             if len(data) > MAX_IMAGE_BYTES or total_bytes + len(data) > workbook_limit:
                 continue
             downloaded.append({
@@ -289,6 +378,7 @@ def download_profile_photos(url, html, config, session, robots_cache, remaining_
                 "Image URL": image_url,
                 "Photo number": len(downloaded) + 1,
                 "Image bytes": data,
+                "Watermark processing": watermark_status,
             })
             total_bytes += len(data)
         except (requests.RequestException, OSError, ValueError):
@@ -662,6 +752,25 @@ with st.expander("Discovery and extraction selectors", expanded=False):
     photo_selectors_text = st.text_area("Photo gallery image selectors", value=photo_defaults, height=75, help="Target the listing's own gallery, not avatars, logos or unrelated page images.")
     config.setdefault("fields", {})["photos"] = [x.strip() for x in photo_selectors_text.splitlines() if x.strip()]
 
+st.divider()
+st.subheader("Owned watermark processing")
+remove_watermarks = st.checkbox(
+    "Remove my own watermark from downloaded photos",
+    value=bool(config.get("remove_owned_watermarks", False)),
+    help="Uses OCR to locate only the watermark text entered below, wherever it appears. Uncertain matches are left untouched."
+)
+config["remove_owned_watermarks"] = remove_watermarks
+watermark_terms_text = st.text_input(
+    "My watermark text (comma-separated)",
+    value=", ".join(config.get("owned_watermark_terms", ["nairobispot.com", "nairobisport.com"])),
+    help="Enter only watermark text that you own or are authorised to remove."
+)
+config["owned_watermark_terms"] = [term.strip() for term in watermark_terms_text.split(",") if term.strip()]
+if remove_watermarks and not WATERMARK_OCR_AVAILABLE:
+    st.warning("Watermark removal dependencies are not installed. Images will remain unchanged. Install requirements and the Tesseract OCR system package as described in README.")
+elif remove_watermarks:
+    st.caption("Quality-first mode: only high-confidence matching text boxes are inpainted. Original downloaded bytes remain unchanged in memory; if detection fails or covers too much area, the image is kept as-is.")
+
 if st.button("Save website configuration"):
     if not config["domain"]:
         st.error("Enter a valid website domain before saving.")
@@ -739,6 +848,8 @@ if run:
                 profile_photos, gallery_photo_count = download_profile_photos(
                     url, html, config, session, robots_cache,
                     MAX_WORKBOOK_IMAGE_BYTES - total_photo_bytes,
+                    remove_watermarks=bool(config.get("remove_owned_watermarks", False)),
+                    watermark_terms=config.get("owned_watermark_terms", []),
                 )
                 all_photos.extend(profile_photos)
                 total_photo_bytes += sum(len(photo["Image bytes"]) for photo in profile_photos)
@@ -770,6 +881,9 @@ if run:
         st.success("No discovery-page errors recorded.")
     if all_photos:
         st.caption(f"{len(all_photos)} gallery photos downloaded. They will be embedded as actual images in the Photos worksheet of the Excel workbook.")
+    if config.get("remove_owned_watermarks", False):
+        processed = sum("processed" in photo.get("Watermark processing", "") for photo in all_photos)
+        st.caption(f"Owned-watermark processing: {processed} image(s) had confident watermark matches; all other images were kept unchanged.")
     st.caption("One verified mobile number maximum is recorded per profile. The primary downloaded profile image is embedded in column S; other downloaded gallery images remain in the Photos worksheet. Photo downloads are limited to 10 images per profile, 2 MB per image and 25 MB total per workbook.")
     safe = re.sub(r"[^a-zA-Z0-9_-]+", "_", config_name)
     st.download_button("Download Excel report (photos in column S)", data=export_excel(output, diagnostics, all_photos), file_name=f"{safe}_profile_research.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
