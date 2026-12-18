@@ -285,21 +285,43 @@ def remove_owned_watermark(image_bytes, watermark_terms, enabled=True):
         if not terms:
             return image_bytes, "unchanged - no valid watermark terms"
         mask = np.zeros((height, width), dtype=np.uint8)
-        matched = 0
+        # OCR often splits a domain into separate words (e.g. "nairobispot" + ".com").
+        # Join words from the same OCR line before matching the configured phrase.
+        lines = {}
         for i, raw_text in enumerate(data.get("text", [])):
-            normalized = re.sub(r"[^a-z0-9]", "", str(raw_text).lower())
+            word = str(raw_text or "").strip()
+            if not word:
+                continue
             try:
                 confidence = float(data["conf"][i])
             except (ValueError, TypeError, KeyError):
                 continue
-            if confidence < 62 or not normalized:
+            if confidence < 45:
                 continue
-            if not any(term in normalized or normalized in term for term in terms):
-                continue
+            key = (
+                data.get("block_num", [0] * len(data["text"]))[i],
+                data.get("par_num", [0] * len(data["text"]))[i],
+                data.get("line_num", [0] * len(data["text"]))[i],
+            )
             x = int(data["left"][i] / scale)
             y = int(data["top"][i] / scale)
             w = max(1, int(data["width"][i] / scale))
             h = max(1, int(data["height"][i] / scale))
+            entry = lines.setdefault(key, {"words": [], "x1": x, "y1": y, "x2": x+w, "y2": y+h, "confidence": []})
+            entry["words"].append(word)
+            entry["x1"] = min(entry["x1"], x)
+            entry["y1"] = min(entry["y1"], y)
+            entry["x2"] = max(entry["x2"], x+w)
+            entry["y2"] = max(entry["y2"], y+h)
+            entry["confidence"].append(confidence)
+        matched = 0
+        for entry in lines.values():
+            normalized = re.sub(r"[^a-z0-9]", "", " ".join(entry["words"]).lower())
+            average_confidence = sum(entry["confidence"]) / max(len(entry["confidence"]), 1)
+            if average_confidence < 62 or not any(term in normalized for term in terms):
+                continue
+            x, y = entry["x1"], entry["y1"]
+            w, h = entry["x2"] - x, entry["y2"] - y
             # A very large box is likely ordinary page text, not a small watermark.
             if w * h > width * height * 0.12:
                 continue
