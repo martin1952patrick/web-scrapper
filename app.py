@@ -32,7 +32,7 @@ from phonenumbers import PhoneNumberType
 APP_DIR = Path(__file__).parent
 CONFIG_DIR = APP_DIR / "configs"
 CONFIG_DIR.mkdir(exist_ok=True)
-APP_VERSION = "4.4"
+APP_VERSION = "4.5"
 USER_AGENT = "ConsentBasedDirectoryResearchBot/4.0"
 MAX_PROFILES = 200
 MAX_DIRECTORY_PAGES = 60
@@ -911,3 +911,9 @@ if run:
     st.download_button("Download Excel report (photos in column S)", data=export_excel(output, diagnostics, all_photos), file_name=f"{safe}_profile_research.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     st.download_button("Download profiles CSV", data=output.to_csv(index=False).encode("utf-8-sig"), file_name=f"{safe}_profiles.csv", mime="text/csv")
     st.download_button("Download discovery diagnostics CSV", data=diagnostics.to_csv(index=False).encode("utf-8-sig"), file_name=f"{safe}_discovery_diagnostics.csv", mime="text/csv")
+
+
+# NairobiSpot Option C import workflow (kept separate from the scraper pipeline).
+from nairobispot_import import render_import_centre
+
+render_import_centre()
