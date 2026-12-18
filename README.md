@@ -13,6 +13,8 @@ A Streamlit application for discovering and extracting profile records from webs
 - Exports each profile with the agreed 18 data fields plus a 19th **Photos** column (Excel column S) for that profile's primary image.
 - Extracts at most one valid mobile number from explicit public contact fields per profile. It validates the number and mobile line type, normalizes it to international E.164 format, and excludes landlines, ambiguous fixed/mobile ranges, and duplicate numbers on the same page. Local numbers use the profile country or the configurable default phone region (KE by default).
 - Downloads images found in configured profile-gallery selectors, subject to robots.txt and image validation.
+- Optional, quality-first removal of the user's own watermark text: OCR searches for configured exact watermark text at variable image positions, then uses small-area OpenCV inpainting. It does not blur or crop whole corners. Uncertain detections and large masks are left unchanged.
+- Original source image bytes are retained until processing completes; the processed derivative is used for Excel embedding. The source website's original file is never overwritten.
 - Embeds each profile's first successfully downloaded gallery image in column S on the same profile row. Other downloaded gallery photos are embedded in the dedicated **Photos** worksheet with their source profile URL and image URL.
 - Limits photo downloads to 10 images per profile, 2 MB per image, and 25 MB total across the entire workbook.
 - CSV export contains the same 19-column structure; its Photos column is blank because CSV cannot contain embedded images. The Excel workbook contains the actual photographs.
@@ -29,6 +31,12 @@ python -m venv .venv
 source .venv/bin/activate
 
 pip install -r requirements.txt
+
+# Optional: required only when enabling owned-watermark OCR removal
+# Ubuntu / WSL:
+sudo apt-get update
+sudo apt-get install -y tesseract-ocr
+
 streamlit run app.py
 ```
 
@@ -87,3 +95,12 @@ Field selectors are CSS selectors, one per line. The first selector that returns
 ## Privacy and access
 
 Use only websites and records you own or are explicitly authorised to process, with documented consent where personal information is involved. You are responsible for applicable privacy laws, retention, and the website's terms. The scraper respects robots.txt and does not attempt to evade access restrictions.
+
+
+## Optional owned-watermark removal
+
+In the **Owned watermark processing** section, enable **Remove my own watermark from downloaded photos** and enter the exact text printed in your own watermark (comma-separated if you use more than one spelling). The defaults include `nairobispot.com` and `nairobisport.com`.
+
+This uses Tesseract OCR to locate matching text regardless of its position, then applies a small OpenCV Telea inpaint around the detected glyphs. It is deliberately conservative: it requires a confident OCR match, skips very large detected regions, and leaves the original image unchanged when OCR is unavailable or uncertain. It may not detect logos, symbols, translucent marks, or heavily stylised text. Inpainting cannot recover hidden original detail perfectly, especially where a watermark overlaps a face or complex texture. Review a small sample before processing a large batch.
+
+The optional OCR system executable must be installed separately (for Ubuntu/WSL: `sudo apt-get install -y tesseract-ocr`). Python packages are installed through `pip install -r requirements.txt`. The scraper never alters the source website image; it processes a downloaded copy for the workbook.
