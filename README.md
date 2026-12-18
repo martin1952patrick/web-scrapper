@@ -104,3 +104,49 @@ In the **Owned watermark processing** section, enable **Remove my own watermark 
 This uses Tesseract OCR to locate matching text regardless of its position, then applies a small OpenCV Telea inpaint around the detected glyphs. It is deliberately conservative: it requires a confident OCR match, skips very large detected regions, and leaves the original image unchanged when OCR is unavailable or uncertain. It may not detect logos, symbols, translucent marks, or heavily stylised text. Inpainting cannot recover hidden original detail perfectly, especially where a watermark overlaps a face or complex texture. Review a small sample before processing a large batch.
 
 The optional OCR system executable must be installed separately (for Ubuntu/WSL: `sudo apt-get install -y tesseract-ocr`). Python packages are installed through `pip install -r requirements.txt`. The scraper never alters the source website image; it processes a downloaded copy for the workbook.
+
+
+## NairobiSpot Import Centre (Option C)
+
+The app includes a separate **NairobiSpot Import Centre** below the scraper workflow.
+It accepts the generated Excel workbook (including the **Profiles** and **Photos**
+worksheets), checks the required columns, limits an import to 200 rows, flags missing
+names/invalid source URLs and duplicate source URLs within the workbook, and shows a
+preview before submission.
+
+### Option C workflow
+
+1. Submit an authorised workbook to NairobiSpot through a protected HTTPS admin API.
+2. The NairobiSpot server validates existing records, handles duplicate matching,
+   stores workbook photos in the site's storage, and writes an import audit log.
+3. New records must be created as unpublished, unclaimed and unverified.
+4. Admin reviews and publishes approved listings.
+5. A genuine owner registers/logs in themselves, verifies contact ownership and requests
+   a claim. NairobiSpot's admin approval links the owner's authenticated account to the
+   existing listing.
+
+The scraper deliberately does **not** create authentication accounts for people in the
+workbook, generate passwords, claim ownership, publish records, or mark listings verified.
+
+### Required NairobiSpot server integration
+
+The Import Centre is the scraper-side client. A matching protected Next.js endpoint must
+also be deployed in the NairobiSpot repository:
+
+- `POST https://nairobispot.com/api/admin/import/scraped-profiles`
+- Require an authenticated administrator/service integration token stored as
+  `NAIROBISPOT_IMPORT_TOKEN` in Streamlit secrets or the app environment.
+- Accept multipart form field `workbook` (.xlsx), validate the workbook server-side,
+  enforce a 200-profile maximum, deduplicate against existing listings, upload images
+  from both worksheets to the existing storage bucket, and write import batch/row logs.
+- Enforce `status=unpublished` (or the site's equivalent), `claimed=false`,
+  `verified=false`, and `create_auth_accounts=false`; do not trust client flags alone.
+- Return a JSON result containing an import/batch ID and counts for created, duplicate,
+  rejected and failed rows.
+- Provide a separate owner-initiated claim flow in NairobiSpot: authenticated owner
+  verifies their phone/email, requests a claim, and an admin approves the association
+  with the existing profile.
+
+Until that server endpoint is deployed, the Import Centre can validate and preview
+workbooks but cannot write to the live NairobiSpot database. Never put a Supabase
+service-role key in this Streamlit app. Use only the dedicated, revocable import token.
