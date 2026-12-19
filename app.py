@@ -47,7 +47,7 @@ DEFAULT_FIELDS = {
     "age": ["[itemprop='age']", "[data-age]", ".profile-age", ".age", "[class*='age']", "meta[property='profile:age']"],
     "badges": [".badge", ".listing-badge", ".profile-badge", "[class*='badge']", "[class*='verified']"],
     "category": ["[itemprop='category']", ".category", ".profile-category", ".listing-category"],
-    "neighbourhood": [".neighbourhood", ".neighborhood", ".sub-location", ".profile-area", ".profile-location", ".location", "[class*='location']", "[itemprop='addressLocality']"],
+    "neighbourhood": [".neighbourhood", ".neighborhood", ".sub-location", ".profile-area", ".profile-location", ".listing-location", ".escort-location", ".location-name", "[itemprop='addressLocality']"],
     "estate_area": [".estate", ".area", ".estate-name", ".listing-area", ".profile-estate", ".area-name"],
     "city_county": [".city", ".town", ".county", "[itemprop='addressRegion']"],
     "country": [".country", "[itemprop='addressCountry']"],
@@ -86,8 +86,8 @@ PROFILE_COLUMNS = [
 ]
 PHOTO_SELECTORS = [".profile-gallery img", ".listing-gallery img", ".profile-photos img", ".escort-gallery img", ".gallery img", ".profile-photo img", ".profile-image img", "img.profile-photo", "img.profile-image", "[itemprop='image']"]
 MAX_PHOTOS_PER_PROFILE = 10
-MAX_IMAGE_BYTES = 2 * 1024 * 1024
-MAX_WORKBOOK_IMAGE_BYTES = 25 * 1024 * 1024
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_WORKBOOK_IMAGE_BYTES = 100 * 1024 * 1024
 DEFAULT_CONFIG = {
     "domain": "example.com",
     "profile_url_pattern": "",
@@ -228,6 +228,34 @@ def extract_one_mobile_phone(soup, configured_selectors, country_value, fallback
 def _text_values(soup, selector_list):
     values = select_values(soup, selector_list)
     return "; ".join(values)
+
+
+def _clean_location_value(value):
+    """Reject location-widget configuration and return one real, concise location."""
+    raw = re.sub(r"\\s+", " ", str(value or "")).strip()
+    if not raw:
+        return ""
+    # Some directory themes expose their entire location-picker JSON as visible
+    # text. Never store that configuration as a person's location.
+    blocked = (
+        "search location", "byroot", "populardistricts", "popularemirates",
+        "popularareas", '"rows"', '"items"', '"scopeRoot"', '"siteUrl"',
+        "choose a location", "no locations available",
+    )
+    lowered = raw.lower()
+    if len(raw) > 180 or any(token.lower() in lowered for token in blocked):
+        return ""
+    if raw.startswith(("{", "[", "<")) or raw.count("{") > 0 or raw.count("}") > 0:
+        return ""
+    # A single profile location belongs in this column; discard widget-style
+    # concatenations and retain the first concise, human-readable value.
+    for part in re.split(r"[;|\\n]+", raw):
+        candidate = re.sub(r"\\s+", " ", part).strip(" ,:-")
+        if candidate and len(candidate) <= 80 and not any(
+            token.lower() in candidate.lower() for token in blocked
+        ):
+            return candidate
+    return ""
 
 
 def _photo_urls(soup, page_url, configured_selectors):
@@ -428,6 +456,13 @@ def extract_profile(url, html, config, fetch_method, photo_count, fallback_age="
                 vals = _string_value(structured_value)
             if not vals:
                 vals = extract_labeled_value(soup, key)
+        if key in {"neighbourhood", "estate_area"}:
+            vals = _clean_location_value(vals)
+            if not vals:
+                structured_value = structured.get(structured_keys.get(key, key))
+                vals = _clean_location_value(_string_value(structured_value))
+            if not vals:
+                vals = _clean_location_value(extract_labeled_value(soup, key))
         result[label] = vals
         if vals:
             values_found += 1
@@ -869,7 +904,6 @@ if run:
 
     rows = []
     all_photos = []
-    seen_photo_hashes = set()
     total_photo_bytes = 0
     extraction_progress = st.progress(0)
     extraction_status = st.empty()
@@ -888,7 +922,9 @@ if run:
                     MAX_WORKBOOK_IMAGE_BYTES - total_photo_bytes,
                     remove_watermarks=bool(config.get("remove_owned_watermarks", False)),
                     watermark_terms=config.get("owned_watermark_terms", []),
-                    seen_image_hashes=seen_photo_hashes,
+                    # Duplicate detection is scoped to this profile only; identical
+                    # photographs on different profiles must not erase either record.
+                    seen_image_hashes=set(),
                 )
                 all_photos.extend(profile_photos)
                 total_photo_bytes += sum(len(photo["Image bytes"]) for photo in profile_photos)
@@ -928,7 +964,7 @@ if run:
     if config.get("remove_owned_watermarks", False):
         processed = sum("processed" in photo.get("Watermark processing", "") for photo in all_photos)
         st.caption(f"Owned-watermark processing: {processed} image(s) had confident watermark matches; all other images were kept unchanged.")
-    st.caption("Age is extracted from explicit age fields or age-labelled text, with a directory-card fallback. Individual routes such as /each-escort/ are recognised as profile pages. One verified mobile number maximum is recorded per profile. Only validated profile/gallery photographs are embedded; generic social images, icons, placeholders and duplicate image files are excluded. Photo downloads are limited to 10 images per profile, 2 MB per image and 25 MB total per workbook.")
+    st.caption("Age is extracted from explicit age fields or age-labelled text, with a directory-card fallback. Individual routes such as /each-escort/ are recognised as profile pages. One verified mobile number maximum is recorded per profile. Only validated profile/gallery photographs are embedded; generic social images, icons and placeholders are excluded. Photos are deduplicated within each profile, not across different profiles; downloads are limited to 10 images per profile, 5 MB per image and 100 MB total per workbook.")
     safe = re.sub(r"[^a-zA-Z0-9_-]+", "_", config_name)
     st.download_button("Download Excel report (photos in the Photos column)", data=export_excel(output, diagnostics, all_photos), file_name=f"{safe}_profile_research.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     st.download_button("Download profiles CSV", data=output.to_csv(index=False).encode("utf-8-sig"), file_name=f"{safe}_profiles.csv", mime="text/csv")
