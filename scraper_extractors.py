@@ -299,73 +299,139 @@ def _largest_srcset_url(srcset):
 
 
 def photo_urls(soup, page_url, configured_selectors=None, fallback_selectors=None):
-    """Return unique likely gallery image URLs; reject decorative and social images."""
-    urls, selectors = [], []
+    """Return likely profile/gallery image URLs from common HTML and lazy-load patterns."""
+    selectors, seen_selectors = [], set()
     for configured in (configured_selectors, fallback_selectors):
         candidates = [configured] if isinstance(configured, str) else (configured or [])
         for selector in candidates:
-            if selector and selector not in selectors:
+            if selector and selector not in seen_selectors:
+                seen_selectors.add(selector)
                 selectors.append(selector)
+
+    # Common gallery implementations used by WordPress themes and JS sliders.
+    semantic_selectors = [
+        "[class*='gallery'] img", "[id*='gallery'] img",
+        "[class*='photo'] img", "[id*='photo'] img",
+        "[class*='photos'] img", "[class*='slider'] img",
+        "[class*='swiper'] img", ".swiper-slide img",
+        ".slick-slide img", ".owl-item img", "[data-gallery] img",
+    ]
+    container_selectors = [
+        "[class*='gallery']", "[id*='gallery']",
+        "[class*='photo']", "[id*='photo']",
+        "[class*='slider']", "[data-gallery]",
+        "[data-background-image]",
+    ]
+    selectors.extend(s for s in semantic_selectors if s not in seen_selectors)
+
+    urls = []
+    image_nodes, seen_nodes = [], set()
     for selector in selectors:
         try:
-            nodes = soup.select(selector)
+            matches = soup.select(selector)
         except Exception:
             continue
-        for node in nodes:
-            if getattr(node, "name", "") != "img":
-                continue
-            # Sites commonly lazy-load full-size images into nonstandard attributes.
-            # Prefer the highest-resolution source and only fall back to the rendered src.
+        for node in matches:
+            if id(node) not in seen_nodes:
+                seen_nodes.add(id(node))
+                image_nodes.append(node)
+
+    # Background-image galleries and anchors without a nested img are also common.
+    for selector in container_selectors:
+        try:
+            matches = soup.select(selector)
+        except Exception:
+            continue
+        for node in matches:
+            if id(node) not in seen_nodes:
+                seen_nodes.add(id(node))
+                image_nodes.append(node)
+            try:
+                for anchor in node.select("a[href]"):
+                    if id(anchor) not in seen_nodes:
+                        seen_nodes.add(id(anchor))
+                        image_nodes.append(anchor)
+            except Exception:
+                pass
+
+    image_extensions = (".jpg", ".jpeg", ".png", ".webp", ".avif", ".bmp")
+    for node in image_nodes:
+        name = getattr(node, "name", "")
+        if name not in {"img", "source", "a"} and not node.get("style"):
+            continue
+
+        candidates = []
+        if name == "a":
+            candidates.extend([node.get("data-full"), node.get("href")])
+        if name == "source":
+            srcset = node.get("data-srcset") or node.get("srcset")
+            if srcset:
+                candidates.append(_largest_srcset_url(srcset))
+            candidates.extend([node.get("data-src"), node.get("src")])
+        if name == "img":
             srcset = (
                 node.get("data-lazy-srcset") or node.get("data-original-srcset")
                 or node.get("data-srcset") or node.get("srcset")
             )
-            candidates = [
-                node.get("data-full"), node.get("data-large_image"),
-                node.get("data-zoom-image"), node.get("data-original"),
-                node.get("data-original-src"), node.get("data-lazy-src"),
-                node.get("data-src"), node.get("data-lazy"),
+            picture = node.find_parent("picture")
+            if picture:
+                for source in picture.find_all("source"):
+                    source_set = source.get("data-srcset") or source.get("srcset")
+                    if source_set:
+                        candidates.append(_largest_srcset_url(source_set))
+            candidates.extend([
+                node.get("data-full"), node.get("data-full-src"),
+                node.get("data-large"), node.get("data-large_image"),
+                node.get("data-zoom"), node.get("data-zoom-image"),
+                node.get("data-original"), node.get("data-original-src"),
+                node.get("data-lazy-src"), node.get("data-src"),
+                node.get("data-lazy"), node.get("data-flickity-lazyload"),
+                node.get("data-echo"), node.get("data-ks-lazyload"),
+                node.get("data-image"), node.get("data-url"),
                 _largest_srcset_url(srcset) if srcset else "",
                 node.get("src"),
-            ]
-            # A gallery thumbnail is often wrapped in a link to its original file.
+            ])
             anchor = node.find_parent("a", href=True)
             if anchor:
                 linked = str(anchor.get("href") or "").strip()
-                linked_path = urlparse(urljoin(page_url, linked)).path.lower()
-                if linked_path.endswith((".jpg", ".jpeg", ".png", ".webp", ".avif")):
+                if urlparse(urljoin(page_url, linked)).path.lower().endswith(image_extensions):
                     candidates.insert(0, linked)
-            raw = next(
-                (str(candidate).strip() for candidate in candidates
-                 if candidate and not str(candidate).strip().lower().startswith(("data:", "javascript:"))),
-                "",
-            )
-            if not raw:
-                continue
-            context = " ".join([
-                str(node.get("alt", "")), str(node.get("title", "")),
-                " ".join(node.get("class", [])) if isinstance(node.get("class"), list) else str(node.get("class", "")),
-                str(node.get("id", "")), str(raw),
-            ])
-            parent = node.parent
-            for _ in range(3):
-                if parent is None or not getattr(parent, "attrs", None):
-                    break
-                context += " " + str(parent.get("class", "")) + " " + str(parent.get("id", ""))
-                parent = parent.parent
-            if REJECT_IMAGE_CONTEXT.search(context):
-                continue
-            # Do not reject based on HTML width/height: responsive thumbnails can
-            # point to a full-resolution original. Actual downloaded pixel dimensions
-            # are validated by Pillow in download_profile_photos().
-            image_url = urljoin(page_url, str(raw).strip())
-            parsed = urlparse(image_url)
-            if parsed.scheme not in {"http", "https"} or image_url in urls:
-                continue
-            if parsed.path.lower().endswith((".svg", ".ico", ".gif")):
-                continue
-            urls.append(image_url)
-        # Inspect every configured and fallback selector. A first selector may
-        # match only the avatar/cover while later selectors contain the real gallery.
-    return urls
 
+        # CSS background galleries and data-background lazy-load conventions.
+        for attr in ("data-background", "data-background-image", "data-bg", "data-image"):
+            if node.get(attr):
+                candidates.insert(0, node.get(attr))
+        style = str(node.get("style") or "")
+        candidates.extend(re.findall(r"url\(\s*['\"]?(.*?)['\"]?\s*\)", style, re.I))
+
+        raw = next(
+            (str(candidate).strip() for candidate in candidates
+             if candidate and not str(candidate).strip().lower().startswith(("data:", "javascript:"))),
+            "",
+        )
+        if not raw:
+            continue
+
+        context_parts = [
+            str(node.get("alt", "")), str(node.get("title", "")),
+            " ".join(node.get("class", [])) if isinstance(node.get("class"), list) else str(node.get("class", "")),
+            str(node.get("id", "")), str(raw),
+        ]
+        parent = node.parent
+        for _ in range(4):
+            if parent is None or not getattr(parent, "attrs", None):
+                break
+            context_parts.extend([str(parent.get("class", "")), str(parent.get("id", ""))])
+            parent = parent.parent
+        if REJECT_IMAGE_CONTEXT.search(" ".join(context_parts)):
+            continue
+
+        image_url = urljoin(page_url, raw)
+        parsed = urlparse(image_url)
+        if parsed.scheme not in {"http", "https"} or image_url in urls:
+            continue
+        if parsed.path.lower().endswith((".svg", ".ico", ".gif")):
+            continue
+        urls.append(image_url)
+
+    return urls
