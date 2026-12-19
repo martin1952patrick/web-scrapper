@@ -12,7 +12,8 @@ A Streamlit application for discovering and extracting profile records from webs
 - Per-website JSON configurations for discovery patterns and CSS selectors.
 - Exports each profile using NairobiSpot-friendly column labels, including **Name**, **Phone number**, **Category**, **Location fields**, **Services**, and photo metadata.
 - Extracts at most one valid mobile number from explicit public contact fields per profile. It validates the number and mobile line type, normalizes it to international E.164 format, and excludes landlines, ambiguous fixed/mobile ranges, and duplicate numbers on the same page. Local numbers use the profile country or the configurable default phone region (KE by default).
-- Downloads images found in configured profile-gallery selectors, subject to robots.txt and image validation.
+- Downloads images from configured galleries, common sliders, picture sources and CSS background galleries, subject to robots.txt and image validation.
+- If a profile page contains no usable photos in its ordinary HTML, automatically renders that page with Playwright to expose JavaScript-generated and scroll-lazy-loaded gallery URLs. Browser-rendered image bytes are still downloaded separately through the robots.txt-aware image downloader.
 - Optional, quality-first removal of the user's own watermark text: OCR searches for configured exact watermark text at variable image positions, then uses small-area OpenCV inpainting. It does not blur or crop whole corners. Uncertain detections and large masks are left unchanged.
 - Original source image bytes are retained until processing completes; the processed derivative is used for Excel embedding. The source website's original file is never overwritten.
 - Embeds each profile's first successfully downloaded gallery image in column S on the same profile row. The **Photos** worksheet lists and embeds every downloaded image with its source profile URL and image URL.
@@ -31,6 +32,7 @@ python -m venv .venv
 source .venv/bin/activate
 
 pip install -r requirements.txt
+playwright install chromium
 
 # Optional: required only when enabling owned-watermark OCR removal
 # Ubuntu / WSL:
@@ -66,7 +68,7 @@ Automatic discovery supports varied URL patterns, but no crawler can guarantee d
 
 Extraction is intentionally domain-agnostic; the configured domain is used to scope crawling, not to select a hard-coded extraction implementation. For each profile field, the scraper applies the saved CSS selectors first, then checks common Schema.org JSON-LD profile data and explicit label/value layouts such as definition lists, tables, and labelled sibling elements. Age is accepted only when explicitly stated as an adult age; date of birth is never used to calculate age. Phone values from structured data and labelled fields still pass the same international validity and mobile-line checks.
 
-Photo extraction respects configured gallery selectors and common fallback gallery selectors. It supports lazy-loading attributes and the largest srcset candidate, while rejecting known decorative/social contexts, small declared images, non-image schemes, and duplicate URLs. Download-time image validation remains an additional check. No heuristic can identify every site's intended profile photo perfectly, so review a small sample and add selectors for unusual layouts.
+Photo extraction respects configured gallery selectors and also detects common slider/gallery containers, `<picture>` sources, CSS background images, linked originals, and lazy-loading attributes. If the ordinary HTML contains no downloadable photos, Playwright renders the profile and scrolls the page to trigger JavaScript/lazy-loaded galleries. Browser rendering does not bypass login, CAPTCHA, access controls or robots.txt; image bytes are fetched separately and checked against robots.txt. Download-time image validation rejects decorative assets and unreadable/low-resolution files. No heuristic can identify every site's intended profile photo perfectly, so review a small sample and add selectors for unusual layouts.
 
 ## Output schema and photos
 
