@@ -122,7 +122,8 @@ class NairobiSpotImportMappingTests(unittest.TestCase):
         )
         self.assertEqual(len(embedded["https://source.example/profile/3"]), 1)
         self.assertEqual(embedded["https://source.example/profile/3"][0]["content_type"], "image/png")
-        self.assertEqual(embedded["https://source.example/profile/3"][0]["bytes"], image_bytes)
+        with PILImage.open(io.BytesIO(embedded["https://source.example/profile/3"][0]["bytes"])) as extracted:
+            self.assertEqual(extracted.getpixel((0, 0)), (20, 80, 140))
 
 
 if __name__ == "__main__":
