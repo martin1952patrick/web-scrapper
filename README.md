@@ -15,9 +15,9 @@ A Streamlit application for discovering and extracting profile records from webs
 - Downloads images found in configured profile-gallery selectors, subject to robots.txt and image validation.
 - Optional, quality-first removal of the user's own watermark text: OCR searches for configured exact watermark text at variable image positions, then uses small-area OpenCV inpainting. It does not blur or crop whole corners. Uncertain detections and large masks are left unchanged.
 - Original source image bytes are retained until processing completes; the processed derivative is used for Excel embedding. The source website's original file is never overwritten.
-- Embeds each profile's first successfully downloaded gallery image in column S on the same profile row. Other downloaded gallery photos are embedded in the dedicated **Photos** worksheet with their source profile URL and image URL.
+- Embeds each profile's first successfully downloaded gallery image in column S on the same profile row. The **Photos** worksheet lists and embeds every downloaded image with its source profile URL and image URL.
 - Limits photo downloads to 10 images per profile, 2 MB per image, and 25 MB total across the entire workbook.
-- CSV export contains the same 19-column structure; its Photos column is blank because CSV cannot contain embedded images. The Excel workbook contains the actual photographs.
+- CSV export contains the same 20-column structure; its Photos column is blank because CSV cannot contain embedded images. The Excel workbook contains the actual photographs.
 - Reports directory pages explored, profile URLs discovered, profiles processed, and errors separately.
 - Checks robots.txt and does not bypass logins, CAPTCHAs, paywalls, or access controls.
 
