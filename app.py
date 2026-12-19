@@ -13,6 +13,7 @@ import requests
 import streamlit as st
 from bs4 import BeautifulSoup
 from openpyxl.drawing.image import Image as XLImage
+from openpyxl.utils import get_column_letter
 from PIL import Image as PILImage
 from scraper_extractors import extract_age, photo_urls
 
@@ -46,8 +47,8 @@ DEFAULT_FIELDS = {
     "age": ["[itemprop='age']", "[data-age]", ".profile-age", ".age", "[class*='age']", "meta[property='profile:age']"],
     "badges": [".badge", ".listing-badge", ".profile-badge", "[class*='badge']", "[class*='verified']"],
     "category": ["[itemprop='category']", ".category", ".profile-category", ".listing-category"],
-    "neighbourhood": [".neighbourhood", ".neighborhood", ".sub-location", ".profile-area", "[itemprop='addressLocality']"],
-    "estate_area": [".estate", ".area", ".estate-name", ".listing-area"],
+    "neighbourhood": [".neighbourhood", ".neighborhood", ".sub-location", ".profile-area", ".profile-location", ".location", "[class*='location']", "[itemprop='addressLocality']"],
+    "estate_area": [".estate", ".area", ".estate-name", ".listing-area", ".profile-estate", ".area-name"],
     "city_county": [".city", ".town", ".county", "[itemprop='addressRegion']"],
     "country": [".country", "[itemprop='addressCountry']"],
     "availability": [".availability", ".status", ".available", ".working-hours"],
@@ -56,7 +57,7 @@ DEFAULT_FIELDS = {
     "phone": ["a[href^='tel:']", "[itemprop='telephone']", ".phone", ".contact-phone"],
     "rating": ["[itemprop='ratingValue']", ".rating", ".rating-value"],
     "review_count": ["[itemprop='reviewCount']", "[itemprop='ratingCount']", ".review-count"],
-    "photos": [".profile-gallery img", ".listing-gallery img", ".profile-photo", ".profile-image", "[itemprop='image']", "meta[property='og:image']"],
+    "photos": [".profile-gallery img", ".listing-gallery img", ".profile-photos img", ".gallery img", "img.profile-photo", "img.profile-image", "[itemprop='image']"],
     "video_available": ["video", "iframe[src*='youtube']", "iframe[src*='vimeo']"],
 }
 FIELD_LABELS = {
@@ -518,7 +519,7 @@ def _looks_like_profile_link(node, url, profile_pattern):
 
     # Explicit singular profile route segments commonly introduce a detail page:
     # /escort/name/, /profile/name/, /listing/name/, /member/name/.
-    singular_route = {"escort", "profile", "listing", "provider", "member", "business"}
+    singular_route = {"escort", "each-escort", "profile", "listing", "provider", "member", "business"}
     explicit_route = any(part.lower() in singular_route for part in parts[:-1])
 
     # Nested directory URLs often include a numeric record ID immediately before
@@ -689,7 +690,10 @@ def export_excel(frame, diagnostics, photos):
                 ws.column_dimensions[col[0].column_letter].width = max(width, 12)
 
         profile_ws = writer.book["Profiles"]
-        profile_ws.column_dimensions["S"].width = 24
+        photo_column_letter = get_column_letter(PROFILE_COLUMNS.index("Photos") + 1)
+        photo_url_column_letter = get_column_letter(PROFILE_COLUMNS.index("Photo URLs") + 1)
+        profile_ws.column_dimensions[photo_column_letter].width = 24
+        profile_ws.column_dimensions[photo_url_column_letter].width = 58
         for row_index, profile in enumerate(profile_frame.to_dict("records"), start=2):
             primary = primary_by_profile.get(profile.get("Source URL"))
             if not primary:
@@ -698,7 +702,7 @@ def export_excel(frame, diagnostics, photos):
                 image = XLImage(io.BytesIO(primary["Image bytes"]))
                 image.width = 120
                 image.height = 90
-                profile_ws.add_image(image, f"S{row_index}")
+                profile_ws.add_image(image, f"{photo_column_letter}{row_index}")
                 profile_ws.row_dimensions[row_index].height = 72
             except (OSError, ValueError, TypeError):
                 profile_ws.cell(row=row_index, column=19, value="Image unavailable")
@@ -708,7 +712,6 @@ def export_excel(frame, diagnostics, photos):
         photo_ws.column_dimensions["B"].width = 58
         photo_ws.column_dimensions["C"].width = 14
         photo_ws.column_dimensions["D"].width = 24
-        profile_ws.column_dimensions["T"].width = 58
         for row_index, photo in enumerate(photos, start=2):
             try:
                 image = XLImage(io.BytesIO(photo["Image bytes"]))
@@ -906,7 +909,7 @@ if run:
     if config.get("remove_owned_watermarks", False):
         processed = sum("processed" in photo.get("Watermark processing", "") for photo in all_photos)
         st.caption(f"Owned-watermark processing: {processed} image(s) had confident watermark matches; all other images were kept unchanged.")
-    st.caption("Age is extracted from explicit age fields or age-labelled text, with a directory-card fallback. One verified mobile number maximum is recorded per profile. Only validated profile/gallery photographs are embedded; generic social images, icons, placeholders and duplicate image files are excluded. Photo downloads are limited to 10 images per profile, 2 MB per image and 25 MB total per workbook.")
+    st.caption("Age is extracted from explicit age fields or age-labelled text, with a directory-card fallback. Individual routes such as /each-escort/ are recognised as profile pages. One verified mobile number maximum is recorded per profile. Only validated profile/gallery photographs are embedded; generic social images, icons, placeholders and duplicate image files are excluded. Photo downloads are limited to 10 images per profile, 2 MB per image and 25 MB total per workbook.")
     safe = re.sub(r"[^a-zA-Z0-9_-]+", "_", config_name)
     st.download_button("Download Excel report (photos in column S)", data=export_excel(output, diagnostics, all_photos), file_name=f"{safe}_profile_research.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     st.download_button("Download profiles CSV", data=output.to_csv(index=False).encode("utf-8-sig"), file_name=f"{safe}_profiles.csv", mime="text/csv")
