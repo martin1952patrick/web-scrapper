@@ -86,7 +86,7 @@ def structured_profile_data(soup):
             kind = item.get("@type", "")
             kinds = kind if isinstance(kind, list) else [kind]
             if any(str(k).lower() in {"person", "profilepage", "localbusiness", "organization"} for k in kinds) or any(
-                key in item for key in ("name", "telephone", "address", "description", "image", "age")
+                key in item for key in ("telephone", "address", "description", "age", "knowsLanguage", "makesOffer")
             ):
                 records.append(item)
 
@@ -108,6 +108,10 @@ def structured_profile_data(soup):
                     result[target] = address[source]
         elif isinstance(address, str) and address:
             result.setdefault("neighbourhood", address)
+        if item.get("ratingValue") and "rating" not in result:
+            result["rating"] = item["ratingValue"]
+        if item.get("reviewCount") and "reviewCount" not in result:
+            result["reviewCount"] = item["reviewCount"]
         offers = item.get("makesOffer") or item.get("offers")
         if offers and "services" not in result:
             result["services"] = offers
