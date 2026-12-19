@@ -97,7 +97,7 @@ def photo_urls(soup, page_url, configured_selectors=None, fallback_selectors=Non
             raw = (
                 node.get("data-src") or node.get("data-lazy-src")
                 or node.get("data-original") or node.get("data-original-src")
-                or node.get("src") or _largest_srcset_url(node.get("data-srcset") or node.get("srcset"))
+                or _largest_srcset_url(node.get("data-srcset") or node.get("srcset")) or node.get("src")
             )
             if not raw:
                 continue
