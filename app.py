@@ -57,7 +57,7 @@ DEFAULT_FIELDS = {
     "phone": ["a[href^='tel:']", "[itemprop='telephone']", ".phone", ".contact-phone"],
     "rating": ["[itemprop='ratingValue']", ".rating", ".rating-value"],
     "review_count": ["[itemprop='reviewCount']", "[itemprop='ratingCount']", ".review-count"],
-    "photos": [".profile-gallery img", ".listing-gallery img", ".profile-photos img", ".gallery img", "img.profile-photo", "img.profile-image", "[itemprop='image']"],
+    "photos": [".profile-gallery img", ".listing-gallery img", ".profile-photos img", ".escort-gallery img", ".gallery img", ".profile-photo img", ".profile-image img", "img.profile-photo", "img.profile-image", "[itemprop='image']"],
     "video_available": ["video", "iframe[src*='youtube']", "iframe[src*='vimeo']"],
 }
 FIELD_LABELS = {
@@ -84,7 +84,7 @@ PROFILE_COLUMNS = [
     "Phone number", "Public rating", "Review count", "Photo count",
     "Video available (yes/no)", "Photos", "Photo URLs",
 ]
-PHOTO_SELECTORS = [".profile-gallery img", ".listing-gallery img", ".profile-photos img", ".gallery img", "img.profile-photo", "img.profile-image", "[itemprop='image']"]
+PHOTO_SELECTORS = [".profile-gallery img", ".listing-gallery img", ".profile-photos img", ".escort-gallery img", ".gallery img", ".profile-photo img", ".profile-image img", "img.profile-photo", "img.profile-image", "[itemprop='image']"]
 MAX_PHOTOS_PER_PROFILE = 10
 MAX_IMAGE_BYTES = 2 * 1024 * 1024
 MAX_WORKBOOK_IMAGE_BYTES = 25 * 1024 * 1024
