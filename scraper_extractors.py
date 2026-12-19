@@ -198,7 +198,7 @@ def extract_age(soup_or_node, configured_selectors=None):
 
 def clean_location_value(value):
     """Reject location-picker configuration and return one concise location."""
-    raw = re.sub(r"\\s+", " ", str(value or "")).strip()
+    raw = re.sub(r"\s+", " ", str(value or "")).strip()
     if not raw:
         return ""
     blocked = (
@@ -211,8 +211,8 @@ def clean_location_value(value):
         return ""
     if raw.startswith(("{", "[", "<")) or "{" in raw or "}" in raw:
         return ""
-    for part in re.split(r"[;|\\n]+", raw):
-        candidate = re.sub(r"\\s+", " ", part).strip(" ,:-")
+    for part in re.split(r"[;|\n]+", raw):
+        candidate = re.sub(r"\s+", " ", part).strip(" ,:-")
         if candidate and len(candidate) <= 80 and not any(
             token.lower() in candidate.lower() for token in blocked
         ):
