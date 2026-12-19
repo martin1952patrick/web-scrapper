@@ -2,7 +2,7 @@ import unittest
 
 from bs4 import BeautifulSoup
 
-from scraper_extractors import extract_age, photo_urls
+from scraper_extractors import extract_age, extract_labeled_value, photo_urls, structured_profile_data
 
 
 class ProfileExtractionTests(unittest.TestCase):
@@ -72,6 +72,36 @@ class ProfileExtractionTests(unittest.TestCase):
             photo_urls(soup, "https://example.com/p/1", fallback_selectors=[".gallery img"]),
             ["https://example.com/large.jpg"],
         )
+
+    def test_extracts_age_from_schema_json_ld(self):
+        soup = BeautifulSoup(
+            '<script type="application/ld+json">{"@type":"Person","name":"A","age":29}</script>',
+            "html.parser",
+        )
+        self.assertEqual(extract_age(soup), "29")
+
+    def test_extracts_schema_json_ld_address_and_contact(self):
+        soup = BeautifulSoup(
+            '<script type="application/ld+json">{"@type":"Person","name":"A","telephone":"+254700000000","address":{"@type":"PostalAddress","addressLocality":"Westlands","addressRegion":"Nairobi"}}</script>',
+            "html.parser",
+        )
+        data = structured_profile_data(soup)
+        self.assertEqual(data["name"], "A")
+        self.assertEqual(data["telephone"], "+254700000000")
+        self.assertEqual(data["neighbourhood"], "Westlands")
+        self.assertEqual(data["city_county"], "Nairobi")
+
+    def test_extracts_definition_list_and_table_labels(self):
+        soup = BeautifulSoup(
+            "<dl><dt>Location</dt><dd>Westlands</dd></dl><table><tr><th>Phone</th><td>0700000000</td></tr></table>",
+            "html.parser",
+        )
+        self.assertEqual(extract_labeled_value(soup, "neighbourhood"), "Westlands")
+        self.assertEqual(extract_labeled_value(soup, "phone"), "0700000000")
+
+    def test_ignores_date_of_birth_as_age(self):
+        soup = BeautifulSoup("<dl><dt>Date of birth</dt><dd>1998-01-01</dd></dl>", "html.parser")
+        self.assertEqual(extract_age(soup), "")
 
 
 if __name__ == "__main__":
