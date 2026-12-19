@@ -195,6 +195,30 @@ def extract_age(soup_or_node, configured_selectors=None):
     return _age_from_text(text, allow_bare_number=False)
 
 
+
+def clean_location_value(value):
+    """Reject location-picker configuration and return one concise location."""
+    raw = re.sub(r"\\s+", " ", str(value or "")).strip()
+    if not raw:
+        return ""
+    blocked = (
+        "search location", "byroot", "populardistricts", "popularemirates",
+        "popularareas", '"rows"', '"items"', '"scopeRoot"', '"siteUrl"',
+        "choose a location", "no locations available",
+    )
+    lowered = raw.lower()
+    if len(raw) > 180 or any(token.lower() in lowered for token in blocked):
+        return ""
+    if raw.startswith(("{", "[", "<")) or "{" in raw or "}" in raw:
+        return ""
+    for part in re.split(r"[;|\\n]+", raw):
+        candidate = re.sub(r"\\s+", " ", part).strip(" ,:-")
+        if candidate and len(candidate) <= 80 and not any(
+            token.lower() in candidate.lower() for token in blocked
+        ):
+            return candidate
+    return ""
+
 def _largest_srcset_url(srcset):
     candidates = []
     for part in str(srcset or "").split(","):
