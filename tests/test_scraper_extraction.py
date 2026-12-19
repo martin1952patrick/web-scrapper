@@ -152,6 +152,36 @@ class ProfileExtractionTests(unittest.TestCase):
             ["https://example.com/uploads/original.jpg"],
         )
 
+    def test_discovers_images_inside_common_swiper_gallery_without_site_specific_selector(self):
+        soup = BeautifulSoup(
+            '<div class="swiper-wrapper"><div class="swiper-slide"><img src="/media/photo-1.jpg"></div></div>',
+            "html.parser",
+        )
+        self.assertEqual(
+            photo_urls(soup, "https://example.com/profile/1"),
+            ["https://example.com/media/photo-1.jpg"],
+        )
+
+    def test_prefers_picture_source_full_resolution_srcset(self):
+        soup = BeautifulSoup(
+            '<div class="profile-gallery"><picture><source srcset="/small.webp 320w, /full.webp 1600w"><img src="/preview.jpg"></picture></div>',
+            "html.parser",
+        )
+        self.assertEqual(
+            photo_urls(soup, "https://example.com/profile/1"),
+            ["https://example.com/full.webp"],
+        )
+
+    def test_extracts_css_background_image_from_gallery_container(self):
+        soup = BeautifulSoup(
+            '<div class="profile-gallery" style="background-image: url(\'/uploads/profile.jpg\')"></div>',
+            "html.parser",
+        )
+        self.assertEqual(
+            photo_urls(soup, "https://example.com/profile/1"),
+            ["https://example.com/uploads/profile.jpg"],
+        )
+
     def test_uses_largest_srcset_variant(self):
         soup = BeautifulSoup(
             "<div class='gallery'><img srcset='/small.jpg 320w, /large.jpg 1200w' width='600' height='800'></div>",

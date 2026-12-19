@@ -11,6 +11,12 @@ from urllib.robotparser import RobotFileParser
 import pandas as pd
 import requests
 import streamlit as st
+try:
+    from playwright.sync_api import sync_playwright
+    PLAYWRIGHT_AVAILABLE = True
+except ImportError:
+    sync_playwright = None
+    PLAYWRIGHT_AVAILABLE = False
 from bs4 import BeautifulSoup
 from openpyxl.drawing.image import Image as XLImage
 from openpyxl.utils import get_column_letter
@@ -35,7 +41,7 @@ from phonenumbers import PhoneNumberType
 APP_DIR = Path(__file__).parent
 CONFIG_DIR = APP_DIR / "configs"
 CONFIG_DIR.mkdir(exist_ok=True)
-APP_VERSION = "4.8"
+APP_VERSION = "4.9"
 USER_AGENT = "ConsentBasedDirectoryResearchBot/4.0"
 MAX_PROFILES = 200
 MAX_DIRECTORY_PAGES = 60
@@ -529,7 +535,45 @@ def allowed_by_robots(url, cache, session):
     return parser.can_fetch(USER_AGENT, url), "Disallowed by robots.txt"
 
 
-def fetch_html(url, session, use_browser):
+def fetch_html(url, session, use_browser=False):
+    if use_browser:
+        if not PLAYWRIGHT_AVAILABLE:
+            raise RuntimeError(
+                "JavaScript photo fallback requires Playwright. Run "
+                "'pip install -r requirements.txt' and 'playwright install chromium'."
+            )
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            try:
+                page = browser.new_page(
+                    user_agent=USER_AGENT,
+                    viewport={"width": 1440, "height": 1200},
+                )
+                # Render the page and execute its scripts, but leave image bytes
+                # to the requests downloader, which checks robots.txt per image.
+                def route_non_text_assets(route):
+                    if route.request.resource_type in {"image", "media", "font"}:
+                        route.abort()
+                    else:
+                        route.continue_()
+                page.route("**/*", route_non_text_assets)
+                page.goto(url, wait_until="domcontentloaded", timeout=45000)
+                page.wait_for_timeout(1200)
+                # Trigger scroll-based lazy loading so gallery src/data-src values
+                # are populated before the DOM is inspected.
+                page.evaluate("""async () => {
+                    const step = Math.max(500, Math.floor(window.innerHeight * 0.8));
+                    for (let y = 0; y < document.body.scrollHeight; y += step) {
+                        window.scrollTo(0, y);
+                        await new Promise(resolve => setTimeout(resolve, 180));
+                    }
+                    window.scrollTo(0, 0);
+                }""")
+                page.wait_for_timeout(900)
+                return page.content(), "playwright"
+            finally:
+                browser.close()
+
     response = session.get(url, timeout=TIMEOUT)
     response.raise_for_status()
     content_type = response.headers.get("Content-Type", "").lower()
@@ -803,6 +847,7 @@ def export_excel(frame, diagnostics, photos):
 st.set_page_config(page_title="Consent-based Website Research Scraper", page_icon="🔎", layout="wide")
 st.title("Website Profile Research Scraper")
 st.caption(f"Version {APP_VERSION} · Automatic same-site link discovery · Maximum {MAX_PROFILES} profiles per run")
+st.caption("JavaScript gallery fallback: " + ("available" if PLAYWRIGHT_AVAILABLE else "not installed — run pip install -r requirements.txt, then playwright install chromium"))
 
 st.warning(
     "Use only on websites and records you own or are explicitly authorised to process, with documented consent where personal information is involved. "
@@ -940,6 +985,8 @@ if run:
         else:
             try:
                 html, method = fetch_html(url, session, False)
+                seen_image_hashes = set()
+                profile_diagnostics = []
                 profile_photos, gallery_photo_count = download_profile_photos(
                     url, html, config, session, robots_cache,
                     MAX_WORKBOOK_IMAGE_BYTES - total_photo_bytes,
@@ -947,9 +994,51 @@ if run:
                     watermark_terms=config.get("owned_watermark_terms", []),
                     # Duplicate detection is scoped to this profile only; identical
                     # photographs on different profiles must not erase either record.
-                    seen_image_hashes=set(),
-                    diagnostics=photo_diagnostics,
+                    seen_image_hashes=seen_image_hashes,
+                    diagnostics=profile_diagnostics,
                 )
+
+                # Static HTML often contains the profile details but not the gallery:
+                # many themes inject images after JavaScript runs or after scrolling.
+                # Render only when the ordinary request path found no usable photos.
+                if not profile_photos and not any(
+                    item.get("Result") == "Skipped by robots.txt" for item in profile_diagnostics
+                ):
+                    try:
+                        rendered_html, rendered_method = fetch_html(url, session, True)
+                        rendered_candidates = _photo_urls(
+                            BeautifulSoup(rendered_html, "html.parser"),
+                            url,
+                            (config.get("fields", {}) or {}).get("photos"),
+                        )
+                        if rendered_candidates:
+                            rendered_diagnostics = []
+                            rendered_photos, rendered_count = download_profile_photos(
+                                url, rendered_html, config, session, robots_cache,
+                                MAX_WORKBOOK_IMAGE_BYTES - total_photo_bytes,
+                                remove_watermarks=bool(config.get("remove_owned_watermarks", False)),
+                                watermark_terms=config.get("owned_watermark_terms", []),
+                                seen_image_hashes=seen_image_hashes,
+                                diagnostics=rendered_diagnostics,
+                            )
+                            profile_diagnostics.extend(rendered_diagnostics)
+                            if rendered_photos:
+                                html, method = rendered_html, rendered_method
+                                profile_photos, gallery_photo_count = rendered_photos, rendered_count
+                        else:
+                            profile_diagnostics.append({
+                                "Profile URL": url, "Image URL": "",
+                                "Result": "No gallery candidates after JavaScript render",
+                                "Reason": "The rendered page still contained no images in recognised profile/gallery containers.",
+                            })
+                    except Exception as browser_exc:
+                        profile_diagnostics.append({
+                            "Profile URL": url, "Image URL": "",
+                            "Result": "JavaScript render unavailable/failed",
+                            "Reason": str(browser_exc)[:300],
+                        })
+
+                photo_diagnostics.extend(profile_diagnostics)
                 all_photos.extend(profile_photos)
                 total_photo_bytes += sum(len(photo["Image bytes"]) for photo in profile_photos)
                 profile_row = extract_profile(
