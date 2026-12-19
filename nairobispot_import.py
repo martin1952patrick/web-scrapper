@@ -134,8 +134,12 @@ def _extract_embedded_images(uploaded_file):
     if "Photos" in workbook.sheetnames:
         add_images(workbook["Photos"])
     if not images_by_profile and "Profiles" in workbook.sheetnames:
-        # Column S (19) contains the primary profile image in current scraper exports.
-        add_images(workbook["Profiles"], source_column=1, photo_number_column=19)
+        # Locate the embedded primary-photo column by its heading so adding new
+        # profile fields (such as Age) cannot silently break older-workbook fallback.
+        profiles_sheet = workbook["Profiles"]
+        headers = [str(cell.value or "").strip() for cell in profiles_sheet[1]]
+        photo_column = headers.index("Photos") + 1 if "Photos" in headers else 19
+        add_images(profiles_sheet, source_column=1, photo_number_column=photo_column)
     return images_by_profile
 
 
