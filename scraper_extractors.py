@@ -298,6 +298,22 @@ def _largest_srcset_url(srcset):
     return max(candidates, default=(0, ""))[1]
 
 
+def transfer_browser_cookies(cookies, cookie_jar):
+    """Copy Playwright cookies into a requests cookie jar for image downloads."""
+    for cookie in cookies or []:
+        name = str(cookie.get("name") or "").strip()
+        value = str(cookie.get("value") or "")
+        if not name:
+            continue
+        options = {"path": cookie.get("path") or "/"}
+        domain = cookie.get("domain")
+        if domain:
+            options["domain"] = domain
+        if cookie.get("secure"):
+            options["secure"] = True
+        cookie_jar.set(name, value, **options)
+
+
 def photo_urls(soup, page_url, configured_selectors=None, fallback_selectors=None):
     """Return likely profile/gallery image URLs from common HTML and lazy-load patterns."""
     selectors, seen_selectors = [], set()
