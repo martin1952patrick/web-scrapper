@@ -15,7 +15,7 @@ from bs4 import BeautifulSoup
 from openpyxl.drawing.image import Image as XLImage
 from openpyxl.utils import get_column_letter
 from PIL import Image as PILImage
-from scraper_extractors import extract_age, extract_labeled_value, photo_urls, structured_profile_data, _string_value, clean_location_value
+from scraper_extractors import extract_age, extract_labeled_value, photo_urls, structured_profile_data, _string_value, clean_location_value, extract_location_value
 
 # OCR is optional: if the system Tesseract executable is not installed, images
 # are left untouched rather than being blurred, cropped, or aggressively edited.
@@ -421,6 +421,8 @@ def extract_profile(url, html, config, fetch_method, photo_count, fallback_age="
                 _text_values(soup, configured.get("country") or DEFAULT_FIELDS["country"]),
                 config.get("phone_region", "KE"),
             )
+        elif key in {"neighbourhood", "estate_area"}:
+            vals = extract_location_value(soup, configured.get(key) or DEFAULT_FIELDS[key])
         else:
             vals = _text_values(soup, configured.get(key) or DEFAULT_FIELDS[key])
             if not vals:
