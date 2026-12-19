@@ -87,7 +87,7 @@ The **Profiles** worksheet and CSV use this exact column order:
 19. Photos (Excel column S; the profile's primary image is embedded in the same row)
 20. Photo URLs
 
-The first successfully downloaded image is embedded in column S. The **Photos** worksheet lists every downloaded image, including the primary image, with its source profile URL and image URL. The **Photo URLs** column contains a semicolon-separated list for each profile. CSV cannot contain embedded image data.
+The first successfully downloaded image is embedded in column S. The **Photos** worksheet lists and embeds every downloaded image, including the primary image, with its source profile URL and optional source image URL for traceability. The **Photo URLs** column contains a semicolon-separated list for each profile. CSV cannot contain embedded image data.
 
 The phone field contains no more than one validated mobile number per profile, formatted in E.164 form. The scraper excludes landlines and ambiguous fixed/mobile classifications. Set **Default phone country (ISO code)** in the selector expander for local numbers when a profile does not identify its country; the default is KE.
 
@@ -120,7 +120,7 @@ shows a preview before submission.
 
 1. The scraper reads the **Profiles** and **Photos** worksheets and converts each row to the JSON contract expected by NairobiSpot.
 2. The protected Next.js endpoint validates the JSON and inserts staging rows into `scraped_imports`, deduplicating by source URL.
-3. Photo URLs are retained as staging references; the scraper does not upload files directly into seller storage.
+3. The Import Centre extracts the actual photographs embedded in the Excel Photos worksheet, uploads the image files to NairobiSpot's `listing-media` storage, and stores the resulting HTTPS image URLs with the staged record. The workbook's source URLs remain optional traceability metadata; they are not used as a substitute for image files.
 4. Admin reviews the records inside **Admin Dashboard → Manage Clients → Scraped Profiles**.
 5. Review approval does not create a seller account or publish a profile. Account creation, owner claims and publication remain separate admin-controlled workflows.
 
