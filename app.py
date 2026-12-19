@@ -847,6 +847,7 @@ def export_excel(frame, diagnostics, photos):
 st.set_page_config(page_title="Consent-based Website Research Scraper", page_icon="🔎", layout="wide")
 st.title("Website Profile Research Scraper")
 st.caption(f"Version {APP_VERSION} · Automatic same-site link discovery · Maximum {MAX_PROFILES} profiles per run")
+st.caption("JavaScript gallery fallback: " + ("available" if PLAYWRIGHT_AVAILABLE else "not installed — run pip install -r requirements.txt, then playwright install chromium"))
 
 st.warning(
     "Use only on websites and records you own or are explicitly authorised to process, with documented consent where personal information is involved. "
