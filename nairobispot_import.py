@@ -7,7 +7,6 @@ The server remains responsible for database writes and review permissions.
 import hashlib
 import io
 import json
-import mimetypes
 import os
 import uuid
 from urllib.parse import urlparse
@@ -23,7 +22,6 @@ MAX_PROFILES = 200
 MAX_IMAGES_PER_PROFILE = 12
 MAX_JSON_BYTES = 2_800_000
 MAX_IMAGE_BYTES = 2 * 1024 * 1024
-MAX_IMAGES_PER_PROFILE = 12
 
 REQUIRED_COLUMNS = ["Source URL", "Name"]
 PREVIEW_COLUMNS = [
@@ -353,7 +351,7 @@ def render_import_centre():
         "Upload scraper Excel workbook",
         type=["xlsx"],
         key="nairobispot_import_workbook",
-        help="The Profiles and Photos worksheets are read and mapped to NairobiSpot JSON fields.",
+        help="The Profiles and Photos worksheets are read; actual embedded photos are extracted and uploaded to NairobiSpot storage.",
     )
     if uploaded is None:
         st.caption("Upload an .xlsx workbook to validate and preview it before import.")
@@ -374,6 +372,11 @@ def render_import_centre():
     c3.metric("Rows needing attention", issue_count)
     c4.metric("Workbook sheets", len(sheet_names))
     st.caption("Worksheets found: " + ", ".join(sheet_names))
+    embedded_photo_count = sum(len(items) for items in embedded_images_by_profile.values())
+    if embedded_photo_count == 0:
+        st.warning("No embedded photo files were found in this workbook. Source image URLs will not be uploaded as substitutes; profile records can still be imported without photos.")
+    else:
+        st.caption(f"{embedded_photo_count} actual embedded photo file(s) ready for upload.")
     st.subheader("Import preview")
     visible_columns = [column for column in PREVIEW_COLUMNS if column in frame.columns]
     st.dataframe(frame[visible_columns], use_container_width=True, hide_index=True)
