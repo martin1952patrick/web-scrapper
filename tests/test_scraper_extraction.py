@@ -59,6 +59,20 @@ class ProfileExtractionTests(unittest.TestCase):
             ],
         )
 
+    def test_skips_location_widget_and_finds_profile_location(self):
+        from scraper_extractors import extract_location_value
+        soup = BeautifulSoup(
+            """
+            <div class="location-widget">Search location…; {"items":[],"byRoot":{"3713":["3716"]},"rows":[]}</div>
+            <div class="profile-location">Westlands</div>
+            """,
+            "html.parser",
+        )
+        self.assertEqual(
+            extract_location_value(soup, [".location-widget", ".profile-location"]),
+            "Westlands",
+        )
+
     def test_rejects_location_picker_json_in_sub_location(self):
         from scraper_extractors import clean_location_value
         widget = 'Search location…; {"items":[],"byRoot":{"3713":["3716"]},"popularDistricts":["3716"],"rows":[]}'
