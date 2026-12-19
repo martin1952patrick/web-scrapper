@@ -122,14 +122,34 @@ class ProfileExtractionTests(unittest.TestCase):
             ["https://example.com/profile.jpg"],
         )
 
-    def test_skips_small_decorative_images(self):
+    def test_keeps_small_rendered_thumbnail_when_full_image_is_lazy_loaded(self):
         soup = BeautifulSoup(
-            "<div class='gallery'><img src='/tiny.png' width='32' height='32'></div>",
+            '<div class="gallery"><img src="/thumb.jpg" data-lazy-src="/full.jpg" width="120" height="120"></div>',
             "html.parser",
         )
         self.assertEqual(
             photo_urls(soup, "https://example.com/p/1", fallback_selectors=[".gallery img"]),
-            [],
+            ["https://example.com/full.jpg"],
+        )
+
+    def test_uses_lazy_loaded_srcset_when_present(self):
+        soup = BeautifulSoup(
+            '<div class="gallery"><img src="/placeholder.jpg" data-lazy-srcset="/small.jpg 320w, /large.jpg 1400w"></div>',
+            "html.parser",
+        )
+        self.assertEqual(
+            photo_urls(soup, "https://example.com/p/1", fallback_selectors=[".gallery img"]),
+            ["https://example.com/large.jpg"],
+        )
+
+    def test_prefers_linked_full_size_gallery_image(self):
+        soup = BeautifulSoup(
+            '<div class="gallery"><a href="/uploads/original.jpg"><img src="/uploads/thumb.jpg"></a></div>',
+            "html.parser",
+        )
+        self.assertEqual(
+            photo_urls(soup, "https://example.com/p/1", fallback_selectors=[".gallery img"]),
+            ["https://example.com/uploads/original.jpg"],
         )
 
     def test_uses_largest_srcset_variant(self):
@@ -175,3 +195,5 @@ class ProfileExtractionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
