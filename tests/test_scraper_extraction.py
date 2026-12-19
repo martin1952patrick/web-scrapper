@@ -6,6 +6,30 @@ from scraper_extractors import extract_age, extract_labeled_value, photo_urls, s
 
 
 class ProfileExtractionTests(unittest.TestCase):
+    def test_country_is_reduced_to_country_name_from_contact_panel(self):
+        from scraper_extractors import normalize_country_value
+        self.assertEqual(
+            normalize_country_value("Kenya Phone: +254102303557 Text me: Send me an email Close"),
+            "Kenya",
+        )
+
+    def test_country_code_is_normalized(self):
+        from scraper_extractors import normalize_country_value
+        self.assertEqual(normalize_country_value("KE"), "Kenya")
+
+    def test_review_count_keeps_only_numeric_count(self):
+        from scraper_extractors import normalize_review_count
+        self.assertEqual(normalize_review_count("12 reviews"), "12")
+        self.assertEqual(normalize_review_count("Reviews: 7"), "7")
+
+    def test_review_prompts_and_empty_state_are_blank(self):
+        from scraper_extractors import normalize_review_count
+        text = (
+            "Add review You need to register or login to be able to post a review "
+            "No reviews yet. Have you met this escort in person?"
+        )
+        self.assertEqual(normalize_review_count(text), "")
+
     def test_extracts_age_from_age_label(self):
         soup = BeautifulSoup("<div class='profile-age'>Age: 26 years</div>", "html.parser")
         self.assertEqual(extract_age(soup), "26")

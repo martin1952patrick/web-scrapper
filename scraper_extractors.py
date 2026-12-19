@@ -220,6 +220,52 @@ def clean_location_value(value):
     return ""
 
 
+
+COUNTRY_NAMES = {
+    "kenya": "Kenya", "ke": "Kenya",
+    "tanzania": "Tanzania", "united republic of tanzania": "Tanzania", "tz": "Tanzania",
+    "uganda": "Uganda", "ug": "Uganda",
+    "rwanda": "Rwanda", "rw": "Rwanda",
+    "burundi": "Burundi", "bi": "Burundi",
+    "nigeria": "Nigeria", "ng": "Nigeria",
+    "ghana": "Ghana", "gh": "Ghana",
+    "south africa": "South Africa", "za": "South Africa",
+    "united kingdom": "United Kingdom", "uk": "United Kingdom", "gb": "United Kingdom",
+    "united states": "United States", "usa": "United States", "us": "United States",
+    "united arab emirates": "United Arab Emirates", "uae": "United Arab Emirates", "ae": "United Arab Emirates",
+    "india": "India", "in": "India",
+    "ethiopia": "Ethiopia", "et": "Ethiopia",
+    "somalia": "Somalia", "so": "Somalia",
+    "zambia": "Zambia", "zm": "Zambia",
+    "zimbabwe": "Zimbabwe", "zw": "Zimbabwe",
+}
+
+
+def normalize_country_value(value):
+    """Reduce noisy contact-panel text to a country name only."""
+    raw = re.sub(r"\s+", " ", str(value or "")).strip()
+    if not raw:
+        return ""
+    lowered = raw.casefold()
+    for alias in sorted(COUNTRY_NAMES, key=len, reverse=True):
+        if re.search(r"(?<![a-z])" + re.escape(alias) + r"(?![a-z])", lowered):
+            return COUNTRY_NAMES[alias]
+    return ""
+
+
+def normalize_review_count(value):
+    """Return a numeric review count only; discard prompts and empty-state copy."""
+    raw = re.sub(r"\s+", " ", str(value or "")).strip()
+    if not raw:
+        return ""
+    if re.fullmatch(r"\d+", raw):
+        return raw
+    match = re.search(r"(?<!\d)(\d+)\s*(?:reviews?|ratings?)(?![a-z])", raw, re.I)
+    if match:
+        return match.group(1)
+    match = re.search(r"(?:reviews?|ratings?)\s*[:(]?\s*(\d+)", raw, re.I)
+    return match.group(1) if match else ""
+
 def extract_location_value(soup, configured_selectors=None):
     """Try every location selector until a concise real-world value is found."""
     candidates = configured_selectors if isinstance(configured_selectors, (list, tuple)) else [configured_selectors]
