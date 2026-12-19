@@ -714,7 +714,7 @@ def export_excel(frame, diagnostics, photos):
         photo_ws.column_dimensions["C"].width = 14
         photo_ws.column_dimensions["D"].width = 24
         profile_ws.column_dimensions["T"].width = 58
-        for row_index, photo in enumerate(additional_photos, start=2):
+        for row_index, photo in enumerate(photos, start=2):
             try:
                 image = XLImage(io.BytesIO(photo["Image bytes"]))
                 image.width = 150
