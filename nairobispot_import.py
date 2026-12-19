@@ -390,8 +390,8 @@ def render_import_centre():
         "- Estate / area and Sub-location → Division / Location fields\n"
         "- City / town / county → County\n"
         "- Category and Services → Categories and Services Offered\n"
-        "- Photo URLs and the Photos worksheet → Media image URLs\n"
-        "- Image URLs are retained only as source references; stored photo files are attached to staged records.\\n"
+        "- Embedded photo bytes → NairobiSpot listing-media storage → staged media URLs\\n"
+        "- Source image URLs are retained only as optional traceability references.\\n"
         "- Every imported record stays unpublished, unclaimed and unverified."
     )
 
