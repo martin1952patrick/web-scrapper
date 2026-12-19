@@ -1,0 +1,104 @@
+import io
+import unittest
+
+import pandas as pd
+
+from nairobispot_import import (
+    _inspect_workbook,
+    _profile_image_urls,
+    _to_api_profile,
+    _validate_rows,
+)
+
+
+class NairobiSpotImportMappingTests(unittest.TestCase):
+    def test_maps_workbook_headings_to_client_profile_fields(self):
+        row = {
+            "Source URL": "https://source.example/profile/1",
+            "Name": "Example Profile",
+            "Phone number": "+254712345678",
+            "Category": "Female; Independent",
+            "Sub-location": "Westlands",
+            "Estate / area": "Westlands",
+            "City / town / county": "Nairobi",
+            "Availability": "24/7",
+            "Languages": "English; Swahili",
+            "Services": "Incall; Outcall",
+            "Photo URLs": "https://cdn.example/photo.jpg",
+        }
+        mapped = _to_api_profile(row, {})
+        self.assertEqual(mapped["sourceUrl"], row["Source URL"])
+        self.assertEqual(mapped["stageName"], "Example Profile")
+        self.assertEqual(mapped["profileData"]["name"], "Example Profile")
+        self.assertEqual(mapped["profileData"]["businessName"], "Example Profile")
+        self.assertEqual(mapped["profileData"]["phone"], "+254712345678")
+        self.assertEqual(mapped["profileData"]["county"], "Nairobi")
+        self.assertEqual(mapped["profileData"]["location"], "Westlands")
+        self.assertEqual(mapped["profileData"]["categories"], ["Female", "Independent"])
+        self.assertEqual(mapped["profileData"]["category"], "Female")
+        self.assertEqual(mapped["profileData"]["workingAvailability"], "24/7")
+        self.assertEqual(mapped["profileData"]["languages"], ["English", "Swahili"])
+        self.assertEqual(mapped["profileData"]["servicesOffered"], ["Incall", "Outcall"])
+        self.assertFalse(mapped["profileData"]["published"])
+        self.assertFalse(mapped["profileData"]["verified"])
+        self.assertEqual(mapped["imageUrls"], ["https://cdn.example/photo.jpg"])
+
+    def test_merges_photo_urls_from_both_workbook_sheets(self):
+        row = {
+            "Source URL": "https://source.example/profile/2",
+            "Photo URLs": "https://cdn.example/primary.jpg",
+        }
+        photo_map = {
+            "https://source.example/profile/2": [
+                "https://cdn.example/primary.jpg",
+                "https://cdn.example/gallery.jpg",
+                "http://cdn.example/insecure.jpg",
+            ]
+        }
+        self.assertEqual(
+            _profile_image_urls(row, photo_map),
+            ["https://cdn.example/primary.jpg", "https://cdn.example/gallery.jpg"],
+        )
+
+    def test_validates_required_columns_and_duplicate_urls(self):
+        frame = pd.DataFrame([
+            {"Source URL": "https://source.example/profile/1", "Name": "One"},
+            {"Source URL": "https://source.example/profile/1", "Name": "Two"},
+            {"Source URL": "", "Name": ""},
+        ])
+        checks = _validate_rows(frame, {})
+        self.assertEqual(checks.iloc[0]["Validation"], "Ready")
+        self.assertIn("Duplicate source URL", checks.iloc[1]["Validation"])
+        self.assertIn("Missing or invalid source URL", checks.iloc[2]["Validation"])
+        self.assertIn("Missing name", checks.iloc[2]["Validation"])
+
+    def test_reads_profiles_and_photos_worksheets(self):
+        buffer = io.BytesIO()
+        profiles = pd.DataFrame([{
+            "Source URL": "https://source.example/profile/3",
+            "Name": "Three",
+            "Phone number": "+254700000000",
+            "Photo URLs": "",
+        }])
+        photos = pd.DataFrame([{
+            "Source URL": "https://source.example/profile/3",
+            "Image URL": "https://cdn.example/three.jpg",
+            "Photo number": 1,
+            "Photo": "",
+        }])
+        with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+            profiles.to_excel(writer, index=False, sheet_name="Profiles")
+            photos.to_excel(writer, index=False, sheet_name="Photos")
+        buffer.seek(0)
+        frame, sheets, photo_map = _inspect_workbook(buffer)
+        self.assertIn("Profiles", sheets)
+        self.assertIn("Photos", sheets)
+        self.assertEqual(frame.iloc[0]["Name"], "Three")
+        self.assertEqual(
+            photo_map["https://source.example/profile/3"],
+            ["https://cdn.example/three.jpg"],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

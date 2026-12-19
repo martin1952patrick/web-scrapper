@@ -10,14 +10,14 @@ A Streamlit application for discovering and extracting profile records from webs
 - Reports attempted/fetched pages, links examined, regex matches, automatic matches, robots/access skips, and fetch errors separately.
 - Deduplicates profile URLs and processes up to 200 profiles per run.
 - Per-website JSON configurations for discovery patterns and CSS selectors.
-- Exports each profile with the agreed 18 data fields plus a 19th **Photos** column (Excel column S) for that profile's primary image.
+- Exports each profile using NairobiSpot-friendly column labels, including **Name**, **Phone number**, **Category**, **Location fields**, **Services**, and photo metadata.
 - Extracts at most one valid mobile number from explicit public contact fields per profile. It validates the number and mobile line type, normalizes it to international E.164 format, and excludes landlines, ambiguous fixed/mobile ranges, and duplicate numbers on the same page. Local numbers use the profile country or the configurable default phone region (KE by default).
 - Downloads images found in configured profile-gallery selectors, subject to robots.txt and image validation.
 - Optional, quality-first removal of the user's own watermark text: OCR searches for configured exact watermark text at variable image positions, then uses small-area OpenCV inpainting. It does not blur or crop whole corners. Uncertain detections and large masks are left unchanged.
 - Original source image bytes are retained until processing completes; the processed derivative is used for Excel embedding. The source website's original file is never overwritten.
-- Embeds each profile's first successfully downloaded gallery image in column S on the same profile row. Other downloaded gallery photos are embedded in the dedicated **Photos** worksheet with their source profile URL and image URL.
+- Embeds each profile's first successfully downloaded gallery image in column S on the same profile row. The **Photos** worksheet lists and embeds every downloaded image with its source profile URL and image URL.
 - Limits photo downloads to 10 images per profile, 2 MB per image, and 25 MB total across the entire workbook.
-- CSV export contains the same 19-column structure; its Photos column is blank because CSV cannot contain embedded images. The Excel workbook contains the actual photographs.
+- CSV export contains the same 20-column structure; its Photos column is blank because CSV cannot contain embedded images. The Excel workbook contains the actual photographs.
 - Reports directory pages explored, profile URLs discovered, profiles processed, and errors separately.
 - Checks robots.txt and does not bypass logins, CAPTCHAs, paywalls, or access controls.
 
@@ -69,24 +69,25 @@ The **Profiles** worksheet and CSV use this exact column order:
 1. Source URL
 2. Fetched at (UTC)
 3. Extraction status
-4. Display name
+4. Name
 5. Listing badges
-6. General listing category
-7. Sub-location / neighbourhood
+6. Category
+7. Sub-location
 8. Estate / area
 9. City / town / county
 10. Country
-11. General availability category
-12. Languages listed
-13. Services / offerings listed
-14. Public business phone
+11. Availability
+12. Languages
+13. Services
+14. Phone number
 15. Public rating
 16. Review count
 17. Photo count
 18. Video available (yes/no)
 19. Photos (Excel column S; the profile's primary image is embedded in the same row)
+20. Photo URLs
 
-The first successfully downloaded image from the configured profile-gallery selectors is embedded in column S for that profile. Additional gallery images are embedded in the separate **Photos** worksheet, each with its source profile URL and original image URL. CSV cannot contain embedded image data.
+The first successfully downloaded image is embedded in column S. The **Photos** worksheet lists every downloaded image, including the primary image, with its source profile URL and image URL. The **Photo URLs** column contains a semicolon-separated list for each profile. CSV cannot contain embedded image data.
 
 The phone field contains no more than one validated mobile number per profile, formatted in E.164 form. The scraper excludes landlines and ambiguous fixed/mobile classifications. Set **Default phone country (ISO code)** in the selector expander for local numbers when a profile does not identify its country; the default is KE.
 
@@ -110,20 +111,18 @@ The optional OCR system executable must be installed separately (for Ubuntu/WSL:
 
 The app includes a separate **NairobiSpot Import Centre** below the scraper workflow.
 It accepts the generated Excel workbook (including the **Profiles** and **Photos**
-worksheets), checks the required columns, limits an import to 200 rows, flags missing
-names/invalid source URLs and duplicate source URLs within the workbook, and shows a
-preview before submission.
+worksheets), checks the required **Source URL** and **Name** columns, limits an import
+to 200 rows, flags missing names/invalid source URLs and duplicate source URLs within
+the workbook, maps workbook fields to NairobiSpot's `ClientProfile` JSON fields, and
+shows a preview before submission.
 
 ### Option C workflow
 
-1. Submit an authorised workbook to NairobiSpot through a protected HTTPS admin API.
-2. The NairobiSpot server validates existing records, handles duplicate matching,
-   stores workbook photos in the site's storage, and writes an import audit log.
-3. New records must be created as unpublished, unclaimed and unverified.
-4. Admin reviews and publishes approved listings.
-5. A genuine owner registers/logs in themselves, verifies contact ownership and requests
-   a claim. NairobiSpot's admin approval links the owner's authenticated account to the
-   existing listing.
+1. The scraper reads the **Profiles** and **Photos** worksheets and converts each row to the JSON contract expected by NairobiSpot.
+2. The protected Next.js endpoint validates the JSON and inserts staging rows into `scraped_imports`, deduplicating by source URL.
+3. Photo URLs are retained as staging references; the scraper does not upload files directly into seller storage.
+4. Admin reviews the records inside **Admin Dashboard → Manage Clients → Scraped Profiles**.
+5. Review approval does not create a seller account or publish a profile. Account creation, owner claims and publication remain separate admin-controlled workflows.
 
 The scraper deliberately does **not** create authentication accounts for people in the
 workbook, generate passwords, claim ownership, publish records, or mark listings verified.
@@ -134,11 +133,15 @@ The Import Centre is the scraper-side client. A matching protected Next.js endpo
 also be deployed in the NairobiSpot repository:
 
 - `POST https://nairobispot.com/api/admin/import/scraped-profiles`
-- Require an authenticated administrator/service integration token stored as
-  `NAIROBISPOT_IMPORT_TOKEN` in Streamlit secrets or the app environment.
-- Accept multipart form field `workbook` (.xlsx), validate the workbook server-side,
-  enforce a 200-profile maximum, deduplicate against existing listings, upload images
-  from both worksheets to the existing storage bucket, and write import batch/row logs.
+- Require the dedicated import key in the `x-nairobispot-import-key` header. Configure
+  the matching value as `SCRAPED_IMPORT_API_KEY` on the NairobiSpot server and as
+  `NAIROBISPOT_IMPORT_TOKEN` in Streamlit secrets or the scraper environment.
+- Accept a JSON object containing `batchId` and a `profiles` array. Each profile maps
+  `sourceUrl`, `stageName`, `profileData`, and `imageUrls`; the scraper reads both
+  worksheets and converts their human-readable headings into NairobiSpot field names.
+- Validate the JSON server-side, enforce a 200-profile maximum, deduplicate by source
+  URL, and write rows to `scraped_imports`. Image URLs are retained in staging data;
+  no seller account or public listing is created by the scraper.
 - Enforce `status=unpublished` (or the site's equivalent), `claimed=false`,
   `verified=false`, and `create_auth_accounts=false`; do not trust client flags alone.
 - Return a JSON result containing an import/batch ID and counts for created, duplicate,
@@ -147,6 +150,7 @@ also be deployed in the NairobiSpot repository:
   verifies their phone/email, requests a claim, and an admin approves the association
   with the existing profile.
 
-Until that server endpoint is deployed, the Import Centre can validate and preview
-workbooks but cannot write to the live NairobiSpot database. Never put a Supabase
-service-role key in this Streamlit app. Use only the dedicated, revocable import token.
+The NairobiSpot staging API stores imported rows in `scraped_imports`; the admin review
+interface is available inside **Admin Dashboard → Manage Clients → Scraped Profiles**.
+Never put a Supabase service-role key in this Streamlit app. Use only the dedicated,
+revocable import token.

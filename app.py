@@ -32,7 +32,7 @@ from phonenumbers import PhoneNumberType
 APP_DIR = Path(__file__).parent
 CONFIG_DIR = APP_DIR / "configs"
 CONFIG_DIR.mkdir(exist_ok=True)
-APP_VERSION = "4.5"
+APP_VERSION = "4.6"
 USER_AGENT = "ConsentBasedDirectoryResearchBot/4.0"
 MAX_PROFILES = 200
 MAX_DIRECTORY_PAGES = 60
@@ -57,27 +57,27 @@ DEFAULT_FIELDS = {
     "video_available": ["video", "iframe[src*='youtube']", "iframe[src*='vimeo']"],
 }
 FIELD_LABELS = {
-    "display_name": "Display name",
+    "display_name": "Name",
     "badges": "Listing badges",
-    "category": "General listing category",
-    "neighbourhood": "Sub-location / neighbourhood",
+    "category": "Category",
+    "neighbourhood": "Sub-location",
     "estate_area": "Estate / area",
     "city_county": "City / town / county",
     "country": "Country",
-    "availability": "General availability category",
-    "languages": "Languages listed",
-    "services": "Services / offerings listed",
-    "phone": "Public business phone",
+    "availability": "Availability",
+    "languages": "Languages",
+    "services": "Services",
+    "phone": "Phone number",
     "rating": "Public rating",
     "review_count": "Review count",
 }
 PROFILE_COLUMNS = [
-    "Source URL", "Fetched at (UTC)", "Extraction status", "Display name",
-    "Listing badges", "General listing category", "Sub-location / neighbourhood",
+    "Source URL", "Fetched at (UTC)", "Extraction status", "Name",
+    "Listing badges", "Category", "Sub-location",
     "Estate / area", "City / town / county", "Country",
-    "General availability category", "Languages listed", "Services / offerings listed",
-    "Public business phone", "Public rating", "Review count", "Photo count",
-    "Video available (yes/no)", "Photos",
+    "Availability", "Languages", "Services",
+    "Phone number", "Public rating", "Review count", "Photo count",
+    "Video available (yes/no)", "Photos", "Photo URLs",
 ]
 PHOTO_SELECTORS = [".profile-gallery img", ".listing-gallery img", ".profile-photo", ".profile-image", "[itemprop='image']", "meta[property='og:image']"]
 MAX_PHOTOS_PER_PROFILE = 10
@@ -674,18 +674,14 @@ def export_excel(frame, diagnostics, photos):
         primary_by_profile = {}
         for photo in photos:
             primary_by_profile.setdefault(photo["Source URL"], photo)
-        # The first image is already displayed in column S; the Photos sheet holds
-        # only additional gallery images to avoid duplicating the same image bytes.
-        additional_photos = [
-            photo for photo in photos
-            if photo is not primary_by_profile.get(photo["Source URL"])
-        ]
+        # Keep a URL manifest for every downloaded image, including each profile primary image.
+        # The workbook continues to embed actual image bytes for admin review.
         photo_rows = [{
             "Source URL": photo["Source URL"],
             "Image URL": photo["Image URL"],
             "Photo number": photo["Photo number"],
             "Photo": "",
-        } for photo in additional_photos]
+        } for photo in photos]
         pd.DataFrame(photo_rows, columns=["Source URL", "Image URL", "Photo number", "Photo"]).to_excel(
             writer, index=False, sheet_name="Photos"
         )
@@ -717,7 +713,8 @@ def export_excel(frame, diagnostics, photos):
         photo_ws.column_dimensions["B"].width = 58
         photo_ws.column_dimensions["C"].width = 14
         photo_ws.column_dimensions["D"].width = 24
-        for row_index, photo in enumerate(additional_photos, start=2):
+        profile_ws.column_dimensions["T"].width = 58
+        for row_index, photo in enumerate(photos, start=2):
             try:
                 image = XLImage(io.BytesIO(photo["Image bytes"]))
                 image.width = 150
@@ -875,7 +872,9 @@ if run:
                 )
                 all_photos.extend(profile_photos)
                 total_photo_bytes += sum(len(photo["Image bytes"]) for photo in profile_photos)
-                rows.append(extract_profile(url, html, config, method, gallery_photo_count))
+                profile_row = extract_profile(url, html, config, method, gallery_photo_count)
+                profile_row["Photo URLs"] = "; ".join(photo["Image URL"] for photo in profile_photos)
+                rows.append(profile_row)
             except Exception as exc:
                 row = {column: "" for column in PROFILE_COLUMNS}
                 row.update({"Source URL": url, "Fetched at (UTC)": now_utc(), "Extraction status": "Fetch error", "Photo count": 0, "Video available (yes/no)": "No"})
