@@ -69,24 +69,25 @@ The **Profiles** worksheet and CSV use this exact column order:
 1. Source URL
 2. Fetched at (UTC)
 3. Extraction status
-4. Display name
+4. Name
 5. Listing badges
-6. General listing category
-7. Sub-location / neighbourhood
+6. Category
+7. Sub-location
 8. Estate / area
 9. City / town / county
 10. Country
-11. General availability category
-12. Languages listed
-13. Services / offerings listed
-14. Public business phone
+11. Availability
+12. Languages
+13. Services
+14. Phone number
 15. Public rating
 16. Review count
 17. Photo count
 18. Video available (yes/no)
 19. Photos (Excel column S; the profile's primary image is embedded in the same row)
+20. Photo URLs
 
-The first successfully downloaded image from the configured profile-gallery selectors is embedded in column S for that profile. Additional gallery images are embedded in the separate **Photos** worksheet, each with its source profile URL and original image URL. CSV cannot contain embedded image data.
+The first successfully downloaded image is embedded in column S. The **Photos** worksheet lists every downloaded image, including the primary image, with its source profile URL and image URL. The **Photo URLs** column contains a semicolon-separated list for each profile. CSV cannot contain embedded image data.
 
 The phone field contains no more than one validated mobile number per profile, formatted in E.164 form. The scraper excludes landlines and ambiguous fixed/mobile classifications. Set **Default phone country (ISO code)** in the selector expander for local numbers when a profile does not identify its country; the default is KE.
 
@@ -117,14 +118,11 @@ shows a preview before submission.
 
 ### Option C workflow
 
-1. Submit an authorised workbook to NairobiSpot through a protected HTTPS admin API.
-2. The NairobiSpot server validates existing records, handles duplicate matching,
-   stores workbook photos in the site's storage, and writes an import audit log.
-3. New records must be created as unpublished, unclaimed and unverified.
-4. Admin reviews and publishes approved listings.
-5. A genuine owner registers/logs in themselves, verifies contact ownership and requests
-   a claim. NairobiSpot's admin approval links the owner's authenticated account to the
-   existing listing.
+1. The scraper reads the **Profiles** and **Photos** worksheets and converts each row to the JSON contract expected by NairobiSpot.
+2. The protected Next.js endpoint validates the JSON and inserts staging rows into `scraped_imports`, deduplicating by source URL.
+3. Photo URLs are retained as staging references; the scraper does not upload files directly into seller storage.
+4. Admin reviews the records inside **Admin Dashboard → Manage Clients → Scraped Profiles**.
+5. Review approval does not create a seller account or publish a profile. Account creation, owner claims and publication remain separate admin-controlled workflows.
 
 The scraper deliberately does **not** create authentication accounts for people in the
 workbook, generate passwords, claim ownership, publish records, or mark listings verified.
