@@ -219,6 +219,24 @@ def clean_location_value(value):
             return candidate
     return ""
 
+
+def extract_location_value(soup, configured_selectors=None):
+    """Try every location selector until a concise real-world value is found."""
+    candidates = configured_selectors if isinstance(configured_selectors, (list, tuple)) else [configured_selectors]
+    for selector in candidates:
+        if not selector:
+            continue
+        try:
+            nodes = soup.select(selector)
+        except Exception:
+            continue
+        for node in nodes:
+            value = clean_location_value(_node_text(node))
+            if value:
+                return value
+    return ""
+
+
 def _largest_srcset_url(srcset):
     candidates = []
     for part in str(srcset or "").split(","):
