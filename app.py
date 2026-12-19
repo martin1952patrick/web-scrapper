@@ -705,7 +705,7 @@ def export_excel(frame, diagnostics, photos):
                 profile_ws.add_image(image, f"{photo_column_letter}{row_index}")
                 profile_ws.row_dimensions[row_index].height = 72
             except (OSError, ValueError, TypeError):
-                profile_ws.cell(row=row_index, column=19, value="Image unavailable")
+                profile_ws.cell(row=row_index, column=PROFILE_COLUMNS.index("Photos") + 1, value="Image unavailable")
 
         photo_ws = writer.book["Photos"]
         photo_ws.column_dimensions["A"].width = 48
@@ -911,7 +911,7 @@ if run:
         st.caption(f"Owned-watermark processing: {processed} image(s) had confident watermark matches; all other images were kept unchanged.")
     st.caption("Age is extracted from explicit age fields or age-labelled text, with a directory-card fallback. Individual routes such as /each-escort/ are recognised as profile pages. One verified mobile number maximum is recorded per profile. Only validated profile/gallery photographs are embedded; generic social images, icons, placeholders and duplicate image files are excluded. Photo downloads are limited to 10 images per profile, 2 MB per image and 25 MB total per workbook.")
     safe = re.sub(r"[^a-zA-Z0-9_-]+", "_", config_name)
-    st.download_button("Download Excel report (photos in column S)", data=export_excel(output, diagnostics, all_photos), file_name=f"{safe}_profile_research.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    st.download_button("Download Excel report (photos in the Photos column)", data=export_excel(output, diagnostics, all_photos), file_name=f"{safe}_profile_research.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     st.download_button("Download profiles CSV", data=output.to_csv(index=False).encode("utf-8-sig"), file_name=f"{safe}_profiles.csv", mime="text/csv")
     st.download_button("Download discovery diagnostics CSV", data=diagnostics.to_csv(index=False).encode("utf-8-sig"), file_name=f"{safe}_discovery_diagnostics.csv", mime="text/csv")
 
