@@ -83,9 +83,12 @@ def _largest_srcset_url(srcset):
 def photo_urls(soup, page_url, configured_selectors=None, fallback_selectors=None):
     """Return unique, likely profile-gallery image URLs; never use generic OG images."""
     urls = []
-    selectors = configured_selectors or fallback_selectors or []
-    if isinstance(selectors, str):
-        selectors = [selectors]
+    selectors = []
+    for configured in (configured_selectors, fallback_selectors):
+        candidates = [configured] if isinstance(configured, str) else (configured or [])
+        for selector in candidates:
+            if selector and selector not in selectors:
+                selectors.append(selector)
     for selector in selectors:
         try:
             nodes = soup.select(selector)
