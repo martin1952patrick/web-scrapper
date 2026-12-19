@@ -15,7 +15,7 @@ from bs4 import BeautifulSoup
 from openpyxl.drawing.image import Image as XLImage
 from openpyxl.utils import get_column_letter
 from PIL import Image as PILImage
-from scraper_extractors import extract_age, extract_labeled_value, photo_urls, structured_profile_data, _string_value
+from scraper_extractors import extract_age, extract_labeled_value, photo_urls, structured_profile_data, _string_value, clean_location_value
 
 # OCR is optional: if the system Tesseract executable is not installed, images
 # are left untouched rather than being blurred, cropped, or aggressively edited.
@@ -230,34 +230,6 @@ def _text_values(soup, selector_list):
     return "; ".join(values)
 
 
-def _clean_location_value(value):
-    """Reject location-widget configuration and return one real, concise location."""
-    raw = re.sub(r"\\s+", " ", str(value or "")).strip()
-    if not raw:
-        return ""
-    # Some directory themes expose their entire location-picker JSON as visible
-    # text. Never store that configuration as a person's location.
-    blocked = (
-        "search location", "byroot", "populardistricts", "popularemirates",
-        "popularareas", '"rows"', '"items"', '"scopeRoot"', '"siteUrl"',
-        "choose a location", "no locations available",
-    )
-    lowered = raw.lower()
-    if len(raw) > 180 or any(token.lower() in lowered for token in blocked):
-        return ""
-    if raw.startswith(("{", "[", "<")) or raw.count("{") > 0 or raw.count("}") > 0:
-        return ""
-    # A single profile location belongs in this column; discard widget-style
-    # concatenations and retain the first concise, human-readable value.
-    for part in re.split(r"[;|\\n]+", raw):
-        candidate = re.sub(r"\\s+", " ", part).strip(" ,:-")
-        if candidate and len(candidate) <= 80 and not any(
-            token.lower() in candidate.lower() for token in blocked
-        ):
-            return candidate
-    return ""
-
-
 def _photo_urls(soup, page_url, configured_selectors):
     # Only profile/gallery image elements are eligible. Generic Open Graph images
     # and page-wide social thumbnails are intentionally excluded.
@@ -373,9 +345,9 @@ def download_profile_photos(url, html, config, session, robots_cache, remaining_
         try:
             response = session.get(image_url, timeout=TIMEOUT, stream=True)
             response.raise_for_status()
+            # Do not trust Content-Type alone: some CDNs serve valid image bytes
+            # as application/octet-stream. Pillow validates the actual payload below.
             content_type = response.headers.get("Content-Type", "").lower()
-            if not content_type.startswith("image/"):
-                continue
             length = int(response.headers.get("Content-Length") or 0)
             if length > MAX_IMAGE_BYTES:
                 continue
@@ -457,12 +429,12 @@ def extract_profile(url, html, config, fetch_method, photo_count, fallback_age="
             if not vals:
                 vals = extract_labeled_value(soup, key)
         if key in {"neighbourhood", "estate_area"}:
-            vals = _clean_location_value(vals)
+            vals = clean_location_value(vals)
             if not vals:
                 structured_value = structured.get(structured_keys.get(key, key))
-                vals = _clean_location_value(_string_value(structured_value))
+                vals = clean_location_value(_string_value(structured_value))
             if not vals:
-                vals = _clean_location_value(extract_labeled_value(soup, key))
+                vals = clean_location_value(extract_labeled_value(soup, key))
         result[label] = vals
         if vals:
             values_found += 1
