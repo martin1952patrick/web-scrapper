@@ -35,7 +35,7 @@ from phonenumbers import PhoneNumberType
 APP_DIR = Path(__file__).parent
 CONFIG_DIR = APP_DIR / "configs"
 CONFIG_DIR.mkdir(exist_ok=True)
-APP_VERSION = "4.7"
+APP_VERSION = "4.8"
 USER_AGENT = "ConsentBasedDirectoryResearchBot/4.0"
 MAX_PROFILES = 200
 MAX_DIRECTORY_PAGES = 60
@@ -329,58 +329,92 @@ def remove_owned_watermark(image_bytes, watermark_terms, enabled=True):
 
 
 def download_profile_photos(url, html, config, session, robots_cache, remaining_workbook_bytes=MAX_WORKBOOK_IMAGE_BYTES,
-                            remove_watermarks=False, watermark_terms=None, seen_image_hashes=None):
+                            remove_watermarks=False, watermark_terms=None, seen_image_hashes=None,
+                            diagnostics=None):
     soup = BeautifulSoup(html, "html.parser")
     configured = config.get("fields", {}) if isinstance(config.get("fields"), dict) else {}
     urls = _photo_urls(soup, url, configured.get("photos"))
     downloaded = []
     total_bytes = 0
     workbook_limit = min(MAX_WORKBOOK_IMAGE_BYTES, max(0, int(remaining_workbook_bytes)))
+
+    def report(image_url, result, reason=""):
+        if diagnostics is not None:
+            diagnostics.append({
+                "Profile URL": url,
+                "Image URL": image_url,
+                "Result": result,
+                "Reason": reason,
+            })
+
+    if not urls:
+        report("", "No gallery candidates", "No configured/fallback gallery image selector matched an image URL.")
+        return downloaded, 0
+
     for image_url in urls[:MAX_PHOTOS_PER_PROFILE]:
         if total_bytes >= workbook_limit:
+            report(image_url, "Workbook limit reached", "The remaining workbook image-byte allowance is exhausted.")
             break
-        allowed, _ = allowed_by_robots(image_url, robots_cache, session)
+        allowed, reason = allowed_by_robots(image_url, robots_cache, session)
         if not allowed:
+            report(image_url, "Skipped by robots.txt", reason)
             continue
         try:
-            response = session.get(image_url, timeout=TIMEOUT, stream=True)
+            response = session.get(
+                image_url,
+                timeout=TIMEOUT,
+                stream=True,
+                headers={
+                    "Referer": url,
+                    "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+                },
+            )
             response.raise_for_status()
-            # Do not trust Content-Type alone: some CDNs serve valid image bytes
-            # as application/octet-stream. Pillow validates the actual payload below.
-            content_type = response.headers.get("Content-Type", "").lower()
             length = int(response.headers.get("Content-Length") or 0)
             if length > MAX_IMAGE_BYTES:
+                report(image_url, "Skipped - file too large", f"Content-Length is {length} bytes; limit is {MAX_IMAGE_BYTES}.")
                 continue
             chunks = []
             size = 0
+            too_large = False
             for chunk in response.iter_content(64 * 1024):
                 if not chunk:
                     continue
                 size += len(chunk)
                 if size > MAX_IMAGE_BYTES or total_bytes + size > workbook_limit:
-                    chunks = []
+                    too_large = True
                     break
                 chunks.append(chunk)
+            if too_large:
+                report(image_url, "Skipped - download exceeds size limit", f"Downloaded size exceeded the per-image or workbook limit ({MAX_IMAGE_BYTES} bytes per image).")
+                continue
             if not chunks:
+                report(image_url, "Skipped - empty response", "The image server returned no body.")
                 continue
             data = b"".join(chunks)
-            # Normalize to a broadly supported JPEG for reliable Excel embedding.
-            with PILImage.open(io.BytesIO(data)) as im:
-                im.seek(0)
-                # Reject tiny icons, decorative marks and low-resolution placeholders.
-                if im.width < 180 or im.height < 180:
-                    continue
-                normalized = im.convert("RGB")
-                image_buffer = io.BytesIO()
-                normalized.save(image_buffer, format="JPEG", quality=92, optimize=True)
-                data = image_buffer.getvalue()
+            try:
+                with PILImage.open(io.BytesIO(data)) as im:
+                    im.seek(0)
+                    if im.width < 180 or im.height < 180:
+                        report(image_url, "Skipped - image too small", f"Actual image dimensions are {im.width}x{im.height}; minimum is 180x180.")
+                        continue
+                    normalized = im.convert("RGB")
+                    image_buffer = io.BytesIO()
+                    normalized.save(image_buffer, format="JPEG", quality=92, optimize=True)
+                    data = image_buffer.getvalue()
+            except (OSError, ValueError) as exc:
+                report(image_url, "Skipped - not a readable image", str(exc)[:240])
+                continue
+
             digest = hashlib.sha256(data).hexdigest()
             if seen_image_hashes is not None and digest in seen_image_hashes:
+                report(image_url, "Skipped - duplicate within profile", "The same image bytes were already collected for this profile.")
                 continue
             data, watermark_status = remove_owned_watermark(
                 data, watermark_terms or [], enabled=remove_watermarks
             )
             if len(data) > MAX_IMAGE_BYTES or total_bytes + len(data) > workbook_limit:
+                report(image_url, "Skipped - processed image exceeds size limit")
                 continue
             if seen_image_hashes is not None:
                 seen_image_hashes.add(digest)
@@ -392,11 +426,15 @@ def download_profile_photos(url, html, config, session, robots_cache, remaining_
                 "Watermark processing": watermark_status,
             })
             total_bytes += len(data)
-        except (requests.RequestException, OSError, ValueError):
-            continue
-    # Report only successfully downloaded, validated photographs.
-    return downloaded, len(downloaded)
+            report(image_url, "Downloaded", f"{len(data)} bytes embedded.")
+        except requests.RequestException as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            reason_text = f"HTTP {status}: {exc}" if status else str(exc)
+            report(image_url, "Download failed", reason_text[:300])
+        except (OSError, ValueError) as exc:
+            report(image_url, "Download failed", str(exc)[:300])
 
+    return downloaded, len(downloaded)
 
 def extract_profile(url, html, config, fetch_method, photo_count, fallback_age=""):
     soup = BeautifulSoup(html, "html.parser")
@@ -888,6 +926,7 @@ if run:
 
     rows = []
     all_photos = []
+    photo_diagnostics = []
     total_photo_bytes = 0
     extraction_progress = st.progress(0)
     extraction_status = st.empty()
@@ -909,6 +948,7 @@ if run:
                     # Duplicate detection is scoped to this profile only; identical
                     # photographs on different profiles must not erase either record.
                     seen_image_hashes=set(),
+                    diagnostics=photo_diagnostics,
                 )
                 all_photos.extend(profile_photos)
                 total_photo_bytes += sum(len(photo["Image bytes"]) for photo in profile_photos)
@@ -938,6 +978,15 @@ if run:
     st.write("Status breakdown:", counts)
     if not output.empty:
         st.dataframe(output, use_container_width=True)
+    st.subheader("Photo collection diagnostics")
+    if photo_diagnostics:
+        photo_diag_frame = pd.DataFrame(photo_diagnostics)
+        st.dataframe(photo_diag_frame, use_container_width=True)
+        photo_result_counts = photo_diag_frame["Result"].value_counts().to_dict()
+        st.write("Photo results:", photo_result_counts)
+    else:
+        st.info("No photo download attempts were recorded.")
+
     st.subheader("Discovery / fetch diagnostics")
     if not diagnostics.empty:
         st.dataframe(diagnostics, use_container_width=True)
