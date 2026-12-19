@@ -63,6 +63,21 @@ class NairobiSpotImportMappingTests(unittest.TestCase):
             ["https://cdn.example/primary.jpg", "https://cdn.example/gallery.jpg"],
         )
 
+    def test_stored_photo_urls_are_used_for_profile_media(self):
+        row = {
+            "Source URL": "https://source.example/profile/4",
+            "Name": "Four",
+            "Photo URLs": "",
+        }
+        stored_urls = {
+            "https://source.example/profile/4": [
+                "https://project.supabase.co/storage/v1/object/public/listing-media/scraped-imports/batch/photo.jpg"
+            ]
+        }
+        mapped = _to_api_profile(row, stored_urls)
+        self.assertEqual(mapped["imageUrls"], stored_urls[row["Source URL"]])
+        self.assertEqual(mapped["profileData"]["avatar"], stored_urls[row["Source URL"]][0])
+
     def test_validates_required_columns_and_duplicate_urls(self):
         frame = pd.DataFrame([
             {"Source URL": "https://source.example/profile/1", "Name": "One"},
