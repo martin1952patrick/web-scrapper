@@ -19,6 +19,7 @@ class NairobiSpotImportMappingTests(unittest.TestCase):
         row = {
             "Source URL": "https://source.example/profile/1",
             "Name": "Example Profile",
+            "Age": "26",
             "Phone number": "+254712345678",
             "Category": "Female; Independent",
             "Sub-location": "Westlands",
@@ -35,6 +36,7 @@ class NairobiSpotImportMappingTests(unittest.TestCase):
         self.assertEqual(mapped["profileData"]["name"], "Example Profile")
         self.assertEqual(mapped["profileData"]["businessName"], "Example Profile")
         self.assertEqual(mapped["profileData"]["phone"], "+254712345678")
+        self.assertEqual(mapped["profileData"]["age"], 26)
         self.assertEqual(mapped["profileData"]["county"], "Nairobi")
         self.assertEqual(mapped["profileData"]["location"], "Westlands")
         self.assertEqual(mapped["profileData"]["categories"], ["Female", "Independent"])

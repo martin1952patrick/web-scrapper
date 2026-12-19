@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import re
@@ -12,7 +13,9 @@ import requests
 import streamlit as st
 from bs4 import BeautifulSoup
 from openpyxl.drawing.image import Image as XLImage
+from openpyxl.utils import get_column_letter
 from PIL import Image as PILImage
+from scraper_extractors import extract_age, photo_urls
 
 # OCR is optional: if the system Tesseract executable is not installed, images
 # are left untouched rather than being blurred, cropped, or aggressively edited.
@@ -32,7 +35,7 @@ from phonenumbers import PhoneNumberType
 APP_DIR = Path(__file__).parent
 CONFIG_DIR = APP_DIR / "configs"
 CONFIG_DIR.mkdir(exist_ok=True)
-APP_VERSION = "4.6"
+APP_VERSION = "4.7"
 USER_AGENT = "ConsentBasedDirectoryResearchBot/4.0"
 MAX_PROFILES = 200
 MAX_DIRECTORY_PAGES = 60
@@ -41,10 +44,11 @@ DELAY_DEFAULT = 3
 
 DEFAULT_FIELDS = {
     "display_name": ["h1", "[itemprop='name']", ".profile-name", ".listing-name", ".name"],
+    "age": ["[itemprop='age']", "[data-age]", ".profile-age", ".age", "[class*='age']", "meta[property='profile:age']"],
     "badges": [".badge", ".listing-badge", ".profile-badge", "[class*='badge']", "[class*='verified']"],
     "category": ["[itemprop='category']", ".category", ".profile-category", ".listing-category"],
-    "neighbourhood": [".neighbourhood", ".neighborhood", ".sub-location", ".profile-area", "[itemprop='addressLocality']"],
-    "estate_area": [".estate", ".area", ".estate-name", ".listing-area"],
+    "neighbourhood": [".neighbourhood", ".neighborhood", ".sub-location", ".profile-area", ".profile-location", ".location", "[class*='location']", "[itemprop='addressLocality']"],
+    "estate_area": [".estate", ".area", ".estate-name", ".listing-area", ".profile-estate", ".area-name"],
     "city_county": [".city", ".town", ".county", "[itemprop='addressRegion']"],
     "country": [".country", "[itemprop='addressCountry']"],
     "availability": [".availability", ".status", ".available", ".working-hours"],
@@ -53,11 +57,12 @@ DEFAULT_FIELDS = {
     "phone": ["a[href^='tel:']", "[itemprop='telephone']", ".phone", ".contact-phone"],
     "rating": ["[itemprop='ratingValue']", ".rating", ".rating-value"],
     "review_count": ["[itemprop='reviewCount']", "[itemprop='ratingCount']", ".review-count"],
-    "photos": [".profile-gallery img", ".listing-gallery img", ".profile-photo", ".profile-image", "[itemprop='image']", "meta[property='og:image']"],
+    "photos": [".profile-gallery img", ".listing-gallery img", ".profile-photos img", ".escort-gallery img", ".gallery img", ".profile-photo img", ".profile-image img", "img.profile-photo", "img.profile-image", "[itemprop='image']"],
     "video_available": ["video", "iframe[src*='youtube']", "iframe[src*='vimeo']"],
 }
 FIELD_LABELS = {
     "display_name": "Name",
+    "age": "Age",
     "badges": "Listing badges",
     "category": "Category",
     "neighbourhood": "Sub-location",
@@ -72,14 +77,14 @@ FIELD_LABELS = {
     "review_count": "Review count",
 }
 PROFILE_COLUMNS = [
-    "Source URL", "Fetched at (UTC)", "Extraction status", "Name",
+    "Source URL", "Fetched at (UTC)", "Extraction status", "Name", "Age",
     "Listing badges", "Category", "Sub-location",
     "Estate / area", "City / town / county", "Country",
     "Availability", "Languages", "Services",
     "Phone number", "Public rating", "Review count", "Photo count",
     "Video available (yes/no)", "Photos", "Photo URLs",
 ]
-PHOTO_SELECTORS = [".profile-gallery img", ".listing-gallery img", ".profile-photo", ".profile-image", "[itemprop='image']", "meta[property='og:image']"]
+PHOTO_SELECTORS = [".profile-gallery img", ".listing-gallery img", ".profile-photos img", ".escort-gallery img", ".gallery img", ".profile-photo img", ".profile-image img", "img.profile-photo", "img.profile-image", "[itemprop='image']"]
 MAX_PHOTOS_PER_PROFILE = 10
 MAX_IMAGE_BYTES = 2 * 1024 * 1024
 MAX_WORKBOOK_IMAGE_BYTES = 25 * 1024 * 1024
@@ -218,41 +223,9 @@ def _text_values(soup, selector_list):
 
 
 def _photo_urls(soup, page_url, configured_selectors):
-    urls = []
-    for selector in selectors(configured_selectors) or PHOTO_SELECTORS:
-        try:
-            nodes = soup.select(selector)
-        except Exception:
-            continue
-        for node in nodes:
-            raw = (node.get("src") or node.get("data-src") or node.get("data-lazy-src")
-                   or node.get("data-original") or node.get("content"))
-            if not raw and node.get("srcset"):
-                raw = str(node.get("srcset")).split(",")[0].strip().split(" ")[0]
-            if not raw:
-                continue
-            image_context = " ".join([
-                str(node.get("alt", "")), str(node.get("title", "")),
-                str(node.get("class", "")), str(node.get("id", "")), str(raw),
-            ]).lower()
-            if re.search(r"logo|avatar|placeholder|default[-_ ]?image|sprite|favicon|icon|banner|flag|social", image_context):
-                continue
-            try:
-                width = int(node.get("width") or 0)
-                height = int(node.get("height") or 0)
-                if (width and width < 80) or (height and height < 80):
-                    continue
-            except (TypeError, ValueError):
-                pass
-            image_url = urljoin(page_url, raw.strip())
-            parsed = urlparse(image_url)
-            if parsed.scheme not in {"http", "https"} or image_url.startswith("data:"):
-                continue
-            if image_url not in urls:
-                urls.append(image_url)
-        if urls:
-            break
-    return urls
+    # Only profile/gallery image elements are eligible. Generic Open Graph images
+    # and page-wide social thumbnails are intentionally excluded.
+    return photo_urls(soup, page_url, configured_selectors, PHOTO_SELECTORS)
 
 
 
@@ -348,7 +321,7 @@ def remove_owned_watermark(image_bytes, watermark_terms, enabled=True):
 
 
 def download_profile_photos(url, html, config, session, robots_cache, remaining_workbook_bytes=MAX_WORKBOOK_IMAGE_BYTES,
-                            remove_watermarks=False, watermark_terms=None):
+                            remove_watermarks=False, watermark_terms=None, seen_image_hashes=None):
     soup = BeautifulSoup(html, "html.parser")
     configured = config.get("fields", {}) if isinstance(config.get("fields"), dict) else {}
     urls = _photo_urls(soup, url, configured.get("photos"))
@@ -386,15 +359,23 @@ def download_profile_photos(url, html, config, session, robots_cache, remaining_
             # Normalize to a broadly supported JPEG for reliable Excel embedding.
             with PILImage.open(io.BytesIO(data)) as im:
                 im.seek(0)
+                # Reject tiny icons, decorative marks and low-resolution placeholders.
+                if im.width < 180 or im.height < 180:
+                    continue
                 normalized = im.convert("RGB")
                 image_buffer = io.BytesIO()
                 normalized.save(image_buffer, format="JPEG", quality=92, optimize=True)
                 data = image_buffer.getvalue()
+            digest = hashlib.sha256(data).hexdigest()
+            if seen_image_hashes is not None and digest in seen_image_hashes:
+                continue
             data, watermark_status = remove_owned_watermark(
                 data, watermark_terms or [], enabled=remove_watermarks
             )
             if len(data) > MAX_IMAGE_BYTES or total_bytes + len(data) > workbook_limit:
                 continue
+            if seen_image_hashes is not None:
+                seen_image_hashes.add(digest)
             downloaded.append({
                 "Source URL": url,
                 "Image URL": image_url,
@@ -405,10 +386,11 @@ def download_profile_photos(url, html, config, session, robots_cache, remaining_
             total_bytes += len(data)
         except (requests.RequestException, OSError, ValueError):
             continue
-    return downloaded, len(urls)
+    # Report only successfully downloaded, validated photographs.
+    return downloaded, len(downloaded)
 
 
-def extract_profile(url, html, config, fetch_method, photo_count):
+def extract_profile(url, html, config, fetch_method, photo_count, fallback_age=""):
     soup = BeautifulSoup(html, "html.parser")
     configured = config.get("fields", {}) if isinstance(config.get("fields"), dict) else {}
     result = {column: "" for column in PROFILE_COLUMNS}
@@ -416,7 +398,9 @@ def extract_profile(url, html, config, fetch_method, photo_count):
     result["Fetched at (UTC)"] = now_utc()
     values_found = 0
     for key, label in FIELD_LABELS.items():
-        if key == "phone":
+        if key == "age":
+            vals = extract_age(soup, configured.get(key) or DEFAULT_FIELDS[key]) or str(fallback_age or "")
+        elif key == "phone":
             vals = extract_one_mobile_phone(
                 soup, configured.get(key) or DEFAULT_FIELDS[key],
                 _text_values(soup, configured.get("country") or DEFAULT_FIELDS["country"]),
@@ -535,7 +519,7 @@ def _looks_like_profile_link(node, url, profile_pattern):
 
     # Explicit singular profile route segments commonly introduce a detail page:
     # /escort/name/, /profile/name/, /listing/name/, /member/name/.
-    singular_route = {"escort", "profile", "listing", "provider", "member", "business"}
+    singular_route = {"escort", "each-escort", "profile", "listing", "provider", "member", "business"}
     explicit_route = any(part.lower() in singular_route for part in parts[:-1])
 
     # Nested directory URLs often include a numeric record ID immediately before
@@ -559,7 +543,7 @@ def _looks_like_profile_link(node, url, profile_pattern):
     return pattern_match or heuristic_match, pattern_match
 
 
-def discover_urls(start_url, config, session, robots_cache, max_profiles, max_pages, delay, progress_callback=None):
+def discover_urls(start_url, config, session, robots_cache, max_profiles, max_pages, delay, progress_callback=None, profile_metadata=None):
     domain = host_for(start_url)
     pattern_text = str(config.get("profile_url_pattern") or "").strip()
     profile_pattern = None
@@ -630,6 +614,18 @@ def discover_urls(start_url, config, session, robots_cache, max_profiles, max_pa
             if is_candidate and link not in discovered_set and link not in fetched and link not in attempted:
                 discovered_set.add(link)
                 discovered.append(link)
+                if profile_metadata is not None:
+                    # Keep age visible on the directory card as a fallback when
+                    # the individual detail page omits a dedicated age field.
+                    card = node
+                    for _ in range(3):
+                        parent = getattr(card, "parent", None)
+                        if parent is None or not getattr(parent, "attrs", None):
+                            break
+                        card = parent
+                    card_age = extract_age(card, DEFAULT_FIELDS["age"])
+                    if card_age:
+                        profile_metadata[link] = {"Age": card_age}
                 if pattern_match:
                     stats["pattern_matches"] += 1
                 else:
@@ -694,7 +690,10 @@ def export_excel(frame, diagnostics, photos):
                 ws.column_dimensions[col[0].column_letter].width = max(width, 12)
 
         profile_ws = writer.book["Profiles"]
-        profile_ws.column_dimensions["S"].width = 24
+        photo_column_letter = get_column_letter(PROFILE_COLUMNS.index("Photos") + 1)
+        photo_url_column_letter = get_column_letter(PROFILE_COLUMNS.index("Photo URLs") + 1)
+        profile_ws.column_dimensions[photo_column_letter].width = 24
+        profile_ws.column_dimensions[photo_url_column_letter].width = 58
         for row_index, profile in enumerate(profile_frame.to_dict("records"), start=2):
             primary = primary_by_profile.get(profile.get("Source URL"))
             if not primary:
@@ -703,17 +702,16 @@ def export_excel(frame, diagnostics, photos):
                 image = XLImage(io.BytesIO(primary["Image bytes"]))
                 image.width = 120
                 image.height = 90
-                profile_ws.add_image(image, f"S{row_index}")
+                profile_ws.add_image(image, f"{photo_column_letter}{row_index}")
                 profile_ws.row_dimensions[row_index].height = 72
             except (OSError, ValueError, TypeError):
-                profile_ws.cell(row=row_index, column=19, value="Image unavailable")
+                profile_ws.cell(row=row_index, column=PROFILE_COLUMNS.index("Photos") + 1, value="Image unavailable")
 
         photo_ws = writer.book["Photos"]
         photo_ws.column_dimensions["A"].width = 48
         photo_ws.column_dimensions["B"].width = 58
         photo_ws.column_dimensions["C"].width = 14
         photo_ws.column_dimensions["D"].width = 24
-        profile_ws.column_dimensions["T"].width = 58
         for row_index, photo in enumerate(photos, start=2):
             try:
                 image = XLImage(io.BytesIO(photo["Image bytes"]))
@@ -827,10 +825,11 @@ if run:
             f"found {found}/{profile_limit} profile URLs."
         )
 
+    profile_metadata = {}
     with st.spinner("Discovering profile pages..."):
         profile_urls, discovery_errors, pages_visited, discovery_stats = discover_urls(
             start_url.strip(), config, session, robots_cache, int(max_profiles),
-            int(max_pages), int(delay), update_discovery
+            int(max_pages), int(delay), update_discovery, profile_metadata
         )
 
     st.subheader("Discovery results")
@@ -851,6 +850,7 @@ if run:
 
     rows = []
     all_photos = []
+    seen_photo_hashes = set()
     total_photo_bytes = 0
     extraction_progress = st.progress(0)
     extraction_status = st.empty()
@@ -869,10 +869,14 @@ if run:
                     MAX_WORKBOOK_IMAGE_BYTES - total_photo_bytes,
                     remove_watermarks=bool(config.get("remove_owned_watermarks", False)),
                     watermark_terms=config.get("owned_watermark_terms", []),
+                    seen_image_hashes=seen_photo_hashes,
                 )
                 all_photos.extend(profile_photos)
                 total_photo_bytes += sum(len(photo["Image bytes"]) for photo in profile_photos)
-                profile_row = extract_profile(url, html, config, method, gallery_photo_count)
+                profile_row = extract_profile(
+                    url, html, config, method, gallery_photo_count,
+                    fallback_age=profile_metadata.get(url, {}).get("Age", ""),
+                )
                 profile_row["Photo URLs"] = "; ".join(photo["Image URL"] for photo in profile_photos)
                 rows.append(profile_row)
             except Exception as exc:
@@ -905,9 +909,9 @@ if run:
     if config.get("remove_owned_watermarks", False):
         processed = sum("processed" in photo.get("Watermark processing", "") for photo in all_photos)
         st.caption(f"Owned-watermark processing: {processed} image(s) had confident watermark matches; all other images were kept unchanged.")
-    st.caption("One verified mobile number maximum is recorded per profile. The primary downloaded profile image is embedded in column S; other downloaded gallery images remain in the Photos worksheet. Photo downloads are limited to 10 images per profile, 2 MB per image and 25 MB total per workbook.")
+    st.caption("Age is extracted from explicit age fields or age-labelled text, with a directory-card fallback. Individual routes such as /each-escort/ are recognised as profile pages. One verified mobile number maximum is recorded per profile. Only validated profile/gallery photographs are embedded; generic social images, icons, placeholders and duplicate image files are excluded. Photo downloads are limited to 10 images per profile, 2 MB per image and 25 MB total per workbook.")
     safe = re.sub(r"[^a-zA-Z0-9_-]+", "_", config_name)
-    st.download_button("Download Excel report (photos in column S)", data=export_excel(output, diagnostics, all_photos), file_name=f"{safe}_profile_research.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    st.download_button("Download Excel report (photos in the Photos column)", data=export_excel(output, diagnostics, all_photos), file_name=f"{safe}_profile_research.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     st.download_button("Download profiles CSV", data=output.to_csv(index=False).encode("utf-8-sig"), file_name=f"{safe}_profiles.csv", mime="text/csv")
     st.download_button("Download discovery diagnostics CSV", data=diagnostics.to_csv(index=False).encode("utf-8-sig"), file_name=f"{safe}_discovery_diagnostics.csv", mime="text/csv")
 

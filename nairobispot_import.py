@@ -25,7 +25,7 @@ MAX_IMAGE_BYTES = 2 * 1024 * 1024
 
 REQUIRED_COLUMNS = ["Source URL", "Name"]
 PREVIEW_COLUMNS = [
-    "Source URL", "Name", "Phone number", "Category", "Sub-location",
+    "Source URL", "Name", "Age", "Phone number", "Category", "Sub-location",
     "Estate / area", "City / town / county", "Country", "Services",
     "Photo count", "Photo URLs", "Extraction status",
 ]
@@ -134,8 +134,12 @@ def _extract_embedded_images(uploaded_file):
     if "Photos" in workbook.sheetnames:
         add_images(workbook["Photos"])
     if not images_by_profile and "Profiles" in workbook.sheetnames:
-        # Column S (19) contains the primary profile image in current scraper exports.
-        add_images(workbook["Profiles"], source_column=1, photo_number_column=19)
+        # Locate the embedded primary-photo column by its heading so adding new
+        # profile fields (such as Age) cannot silently break older-workbook fallback.
+        profiles_sheet = workbook["Profiles"]
+        headers = [str(cell.value or "").strip() for cell in profiles_sheet[1]]
+        photo_column = headers.index("Photos") + 1 if "Photos" in headers else 19
+        add_images(profiles_sheet, source_column=1, photo_number_column=photo_column)
     return images_by_profile
 
 
@@ -211,6 +215,11 @@ def _to_api_profile(row, photos_by_profile):
     source_url = _normalise_url(row.get("Source URL", ""))
     name = str(row.get("Name", "")).strip()
     phone = str(row.get("Phone number", "")).strip()
+    try:
+        parsed_age = int(float(str(row.get("Age", "")).strip()))
+        age = parsed_age if 18 <= parsed_age <= 99 else None
+    except (TypeError, ValueError):
+        age = None
     category = _split_values(row.get("Category", ""))
     services = _split_values(row.get("Services", ""))
     languages = _split_values(row.get("Languages", ""))
@@ -236,6 +245,7 @@ def _to_api_profile(row, photos_by_profile):
         "name": name,
         "businessName": name,
         "phone": phone,
+        "age": age,
         "email": "",
         "county": str(row.get("City / town / county", "")).strip(),
         "road": "",
