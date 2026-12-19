@@ -76,26 +76,3 @@ class ProfileExtractionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-        soup = BeautifulSoup(
-            "<div class='gallery'><img src='/tiny.png' width='32' height='32'></div>",
-            "html.parser",
-        )
-        self.assertEqual(
-            photo_urls(soup, "https://example.com/p/1", fallback_selectors=[".gallery img"]),
-            [],
-        )
-
-    def test_uses_largest_srcset_variant(self):
-        soup = BeautifulSoup(
-            "<div class='gallery'><img srcset='/small.jpg 320w, /large.jpg 1200w' width='600' height='800'></div>",
-            "html.parser",
-        )
-        self.assertEqual(
-            photo_urls(soup, "https://example.com/p/1", fallback_selectors=[".gallery img"]),
-            ["https://example.com/large.jpg"],
-        )
-
-
-if __name__ == "__main__":
-    unittest.main()
