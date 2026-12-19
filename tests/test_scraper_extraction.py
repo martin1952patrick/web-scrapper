@@ -38,6 +38,51 @@ class ProfileExtractionTests(unittest.TestCase):
             ["https://nai-raha.com/profile.jpg"],
         )
 
+    def test_collects_images_from_every_gallery_selector(self):
+        soup = BeautifulSoup(
+            """
+            <div class="profile-photo"><img src="/cover.jpg" width="600" height="800"></div>
+            <div class="profile-gallery"><img src="/gallery-1.jpg" width="600" height="800"></div>
+            <div class="escort-gallery"><img src="/gallery-2.jpg" width="600" height="800"></div>
+            """,
+            "html.parser",
+        )
+        self.assertEqual(
+            photo_urls(
+                soup, "https://example.com/profile/1",
+                fallback_selectors=[".profile-photo img", ".profile-gallery img", ".escort-gallery img"],
+            ),
+            [
+                "https://example.com/cover.jpg",
+                "https://example.com/gallery-1.jpg",
+                "https://example.com/gallery-2.jpg",
+            ],
+        )
+
+    def test_skips_location_widget_and_finds_profile_location(self):
+        from scraper_extractors import extract_location_value
+        soup = BeautifulSoup(
+            """
+            <div class="location-widget">Search location…; {"items":[],"byRoot":{"3713":["3716"]},"rows":[]}</div>
+            <div class="profile-location">Westlands</div>
+            """,
+            "html.parser",
+        )
+        self.assertEqual(
+            extract_location_value(soup, [".location-widget", ".profile-location"]),
+            "Westlands",
+        )
+
+    def test_rejects_location_picker_json_in_sub_location(self):
+        from scraper_extractors import clean_location_value
+        widget = 'Search location…; {"items":[],"byRoot":{"3713":["3716"]},"popularDistricts":["3716"],"rows":[]}'
+        self.assertEqual(clean_location_value(widget), "")
+
+    def test_keeps_one_clean_sub_location(self):
+        from scraper_extractors import clean_location_value
+        self.assertEqual(clean_location_value("Westlands"), "Westlands")
+        self.assertEqual(clean_location_value("Westlands; Nairobi; Kenya"), "Westlands")
+
     def test_uses_fallback_gallery_selectors_with_legacy_config(self):
         soup = BeautifulSoup(
             "<div class='profile-gallery'><img src='/profile.jpg' width='600' height='800'></div>",
