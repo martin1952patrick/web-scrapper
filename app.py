@@ -549,14 +549,10 @@ def fetch_html(url, session, use_browser=False):
                     user_agent=USER_AGENT,
                     viewport={"width": 1440, "height": 1200},
                 )
-                # Render the page and execute its scripts, but leave image bytes
-                # to the requests downloader, which checks robots.txt per image.
-                def route_non_text_assets(route):
-                    if route.request.resource_type in {"image", "media", "font"}:
-                        route.abort()
-                    else:
-                        route.continue_()
-                page.route("**/*", route_non_text_assets)
+                # Allow the browser to load gallery images normally. Some gallery
+                # scripts only create/populate their slides after image load events.
+                # The scraper still downloads the final image bytes separately via
+                # requests, where robots.txt and size checks are enforced.
                 page.goto(url, wait_until="domcontentloaded", timeout=45000)
                 page.wait_for_timeout(1200)
                 # Trigger scroll-based lazy loading so gallery src/data-src values
@@ -569,7 +565,29 @@ def fetch_html(url, session, use_browser=False):
                     }
                     window.scrollTo(0, 0);
                 }""")
-                page.wait_for_timeout(900)
+                page.wait_for_timeout(1500)
+                # currentSrc is the browser's resolved URL after responsive-image
+                # selection and lazy loading. Persist it into the DOM so BeautifulSoup
+                # can discover it even when the original src is a placeholder.
+                page.evaluate("""() => {
+                    for (const image of document.querySelectorAll('img, source')) {
+                        const current = image.currentSrc || image.src || '';
+                        if (current && !current.startsWith('data:')) {
+                            image.setAttribute('data-browser-current-src', current);
+                        }
+                    }
+                    // Capture CSS background galleries after scripts and lazy loading.
+                    for (const node of document.querySelectorAll(
+                        '[class*="gallery"], [id*="gallery"], [class*="photo"], ' +
+                        '[id*="photo"], [class*="slider"], [data-gallery]'
+                    )) {
+                        const background = getComputedStyle(node).backgroundImage || '';
+                        const match = background.match(/url\\(["']?(.*?)["']?\\)/i);
+                        if (match && match[1] && !match[1].startsWith('data:')) {
+                            node.setAttribute('data-browser-background', match[1]);
+                        }
+                    }
+                }""")
                 return page.content(), "playwright"
             finally:
                 browser.close()
