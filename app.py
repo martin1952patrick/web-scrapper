@@ -15,7 +15,7 @@ from bs4 import BeautifulSoup
 from openpyxl.drawing.image import Image as XLImage
 from openpyxl.utils import get_column_letter
 from PIL import Image as PILImage
-from scraper_extractors import extract_age, extract_labeled_value, photo_urls, structured_profile_data, _string_value, clean_location_value, extract_location_value
+from scraper_extractors import extract_age, extract_labeled_value, photo_urls, structured_profile_data, _string_value, clean_location_value, extract_location_value, normalize_country_value, normalize_review_count
 
 # OCR is optional: if the system Tesseract executable is not installed, images
 # are left untouched rather than being blurred, cropped, or aggressively edited.
@@ -437,6 +437,16 @@ def extract_profile(url, html, config, fetch_method, photo_count, fallback_age="
                 vals = clean_location_value(_string_value(structured_value))
             if not vals:
                 vals = clean_location_value(extract_labeled_value(soup, key))
+        elif key == "country":
+            vals = normalize_country_value(vals) or normalize_country_value(
+                _string_value(structured.get(structured_keys.get(key, key)))
+            )
+        elif key == "review_count":
+            # Never export review prompts, login notices or "No reviews yet".
+            # Keep only a real numeric count, preferring structured data if present.
+            vals = normalize_review_count(vals) or normalize_review_count(
+                _string_value(structured.get(structured_keys.get(key, key)))
+            )
         result[label] = vals
         if vals:
             values_found += 1
