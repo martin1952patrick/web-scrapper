@@ -2,12 +2,15 @@ import io
 import unittest
 
 import pandas as pd
+from openpyxl.drawing.image import Image as XLImage
+from PIL import Image as PILImage
 
 from nairobispot_import import (
     _inspect_workbook,
     _profile_image_urls,
     _to_api_profile,
     _validate_rows,
+    _extract_embedded_images,
 )
 
 
@@ -60,6 +63,21 @@ class NairobiSpotImportMappingTests(unittest.TestCase):
             ["https://cdn.example/primary.jpg", "https://cdn.example/gallery.jpg"],
         )
 
+    def test_stored_photo_urls_are_used_for_profile_media(self):
+        row = {
+            "Source URL": "https://source.example/profile/4",
+            "Name": "Four",
+            "Photo URLs": "",
+        }
+        stored_urls = {
+            "https://source.example/profile/4": [
+                "https://project.supabase.co/storage/v1/object/public/listing-media/scraped-imports/batch/photo.jpg"
+            ]
+        }
+        mapped = _to_api_profile(row, stored_urls)
+        self.assertEqual(mapped["imageUrls"], stored_urls[row["Source URL"]])
+        self.assertEqual(mapped["profileData"]["avatar"], stored_urls[row["Source URL"]][0])
+
     def test_validates_required_columns_and_duplicate_urls(self):
         frame = pd.DataFrame([
             {"Source URL": "https://source.example/profile/1", "Name": "One"},
@@ -86,11 +104,15 @@ class NairobiSpotImportMappingTests(unittest.TestCase):
             "Photo number": 1,
             "Photo": "",
         }])
+        image_buffer = io.BytesIO()
+        PILImage.new("RGB", (8, 8), (20, 80, 140)).save(image_buffer, format="PNG")
+        image_bytes = image_buffer.getvalue()
         with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
             profiles.to_excel(writer, index=False, sheet_name="Profiles")
             photos.to_excel(writer, index=False, sheet_name="Photos")
+            writer.book["Photos"].add_image(XLImage(io.BytesIO(image_bytes)), "D2")
         buffer.seek(0)
-        frame, sheets, photo_map = _inspect_workbook(buffer)
+        frame, sheets, photo_map, embedded = _inspect_workbook(buffer)
         self.assertIn("Profiles", sheets)
         self.assertIn("Photos", sheets)
         self.assertEqual(frame.iloc[0]["Name"], "Three")
@@ -98,6 +120,10 @@ class NairobiSpotImportMappingTests(unittest.TestCase):
             photo_map["https://source.example/profile/3"],
             ["https://cdn.example/three.jpg"],
         )
+        self.assertEqual(len(embedded["https://source.example/profile/3"]), 1)
+        self.assertEqual(embedded["https://source.example/profile/3"][0]["content_type"], "image/png")
+        with PILImage.open(io.BytesIO(embedded["https://source.example/profile/3"][0]["bytes"])) as extracted:
+            self.assertEqual(extracted.getpixel((0, 0)), (20, 80, 140))
 
 
 if __name__ == "__main__":
