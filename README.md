@@ -10,7 +10,7 @@ A Streamlit application for discovering and extracting profile records from webs
 - Reports attempted/fetched pages, links examined, regex matches, automatic matches, robots/access skips, and fetch errors separately.
 - Deduplicates profile URLs and processes up to 200 profiles per run.
 - Per-website JSON configurations for discovery patterns and CSS selectors.
-- Exports each profile with the agreed 18 data fields plus a 19th **Photos** column (Excel column S) for that profile's primary image.
+- Exports each profile using NairobiSpot-friendly column labels, including **Name**, **Phone number**, **Category**, **Location fields**, **Services**, and photo metadata.
 - Extracts at most one valid mobile number from explicit public contact fields per profile. It validates the number and mobile line type, normalizes it to international E.164 format, and excludes landlines, ambiguous fixed/mobile ranges, and duplicate numbers on the same page. Local numbers use the profile country or the configurable default phone region (KE by default).
 - Downloads images found in configured profile-gallery selectors, subject to robots.txt and image validation.
 - Optional, quality-first removal of the user's own watermark text: OCR searches for configured exact watermark text at variable image positions, then uses small-area OpenCV inpainting. It does not blur or crop whole corners. Uncertain detections and large masks are left unchanged.
@@ -110,9 +110,10 @@ The optional OCR system executable must be installed separately (for Ubuntu/WSL:
 
 The app includes a separate **NairobiSpot Import Centre** below the scraper workflow.
 It accepts the generated Excel workbook (including the **Profiles** and **Photos**
-worksheets), checks the required columns, limits an import to 200 rows, flags missing
-names/invalid source URLs and duplicate source URLs within the workbook, and shows a
-preview before submission.
+worksheets), checks the required **Source URL** and **Name** columns, limits an import
+to 200 rows, flags missing names/invalid source URLs and duplicate source URLs within
+the workbook, maps workbook fields to NairobiSpot's `ClientProfile` JSON fields, and
+shows a preview before submission.
 
 ### Option C workflow
 
@@ -134,11 +135,15 @@ The Import Centre is the scraper-side client. A matching protected Next.js endpo
 also be deployed in the NairobiSpot repository:
 
 - `POST https://nairobispot.com/api/admin/import/scraped-profiles`
-- Require an authenticated administrator/service integration token stored as
-  `NAIROBISPOT_IMPORT_TOKEN` in Streamlit secrets or the app environment.
-- Accept multipart form field `workbook` (.xlsx), validate the workbook server-side,
-  enforce a 200-profile maximum, deduplicate against existing listings, upload images
-  from both worksheets to the existing storage bucket, and write import batch/row logs.
+- Require the dedicated import key in the `x-nairobispot-import-key` header. Configure
+  the matching value as `SCRAPED_IMPORT_API_KEY` on the NairobiSpot server and as
+  `NAIROBISPOT_IMPORT_TOKEN` in Streamlit secrets or the scraper environment.
+- Accept a JSON object containing `batchId` and a `profiles` array. Each profile maps
+  `sourceUrl`, `stageName`, `profileData`, and `imageUrls`; the scraper reads both
+  worksheets and converts their human-readable headings into NairobiSpot field names.
+- Validate the JSON server-side, enforce a 200-profile maximum, deduplicate by source
+  URL, and write rows to `scraped_imports`. Image URLs are retained in staging data;
+  no seller account or public listing is created by the scraper.
 - Enforce `status=unpublished` (or the site's equivalent), `claimed=false`,
   `verified=false`, and `create_auth_accounts=false`; do not trust client flags alone.
 - Return a JSON result containing an import/batch ID and counts for created, duplicate,
@@ -147,6 +152,7 @@ also be deployed in the NairobiSpot repository:
   verifies their phone/email, requests a claim, and an admin approves the association
   with the existing profile.
 
-Until that server endpoint is deployed, the Import Centre can validate and preview
-workbooks but cannot write to the live NairobiSpot database. Never put a Supabase
-service-role key in this Streamlit app. Use only the dedicated, revocable import token.
+The NairobiSpot staging API stores imported rows in `scraped_imports`; the admin review
+interface is available inside **Admin Dashboard → Manage Clients → Scraped Profiles**.
+Never put a Supabase service-role key in this Streamlit app. Use only the dedicated,
+revocable import token.
