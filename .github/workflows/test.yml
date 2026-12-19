@@ -1,0 +1,22 @@
+name: Test scraper and NairobiSpot import mapping
+
+on:
+  push:
+    branches: [main, "feature/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  python-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: python -m pip install --upgrade pip pandas openpyxl streamlit requests
+      - name: Compile scraper modules
+        run: python -m compileall -q app.py nairobispot_import.py
+      - name: Run import mapping tests
+        run: python -m unittest discover -s tests -v
