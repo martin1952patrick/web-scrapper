@@ -193,6 +193,19 @@ class ProfileExtractionTests(unittest.TestCase):
         )
 
 
+    def test_transfers_browser_cookies_to_requests_cookie_jar(self):
+        import requests
+        from scraper_extractors import transfer_browser_cookies
+
+        jar = requests.cookies.RequestsCookieJar()
+        transfer_browser_cookies([
+            {"name": "session", "value": "abc123", "domain": ".example.com", "path": "/", "secure": True},
+            {"name": "preference", "value": "gallery", "domain": "example.com", "path": "/profile"},
+        ], jar)
+
+        self.assertEqual(jar.get("session", domain=".example.com", path="/"), "abc123")
+        self.assertEqual(jar.get("preference", domain="example.com", path="/profile"), "gallery")
+
     def test_uses_browser_resolved_current_src_for_lazy_gallery(self):
         soup = BeautifulSoup(
             '<div class="profile-gallery"><img src="data:image/gif;base64,AAAA" '
