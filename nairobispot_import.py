@@ -5,7 +5,9 @@ ClientProfile field names, and submits JSON to the protected staging API.
 The server remains responsible for database writes and review permissions.
 """
 import hashlib
+import io
 import json
+import mimetypes
 import os
 import uuid
 from urllib.parse import urlparse
@@ -13,11 +15,15 @@ from urllib.parse import urlparse
 import pandas as pd
 import requests
 import streamlit as st
+from openpyxl import load_workbook
+from PIL import Image as PILImage
 
 DEFAULT_IMPORT_ENDPOINT = "https://nairobispot.com/api/admin/import/scraped-profiles"
 MAX_PROFILES = 200
 MAX_IMAGES_PER_PROFILE = 12
 MAX_JSON_BYTES = 2_800_000
+MAX_IMAGE_BYTES = 2 * 1024 * 1024
+MAX_IMAGES_PER_PROFILE = 12
 
 REQUIRED_COLUMNS = ["Source URL", "Name"]
 PREVIEW_COLUMNS = [
@@ -75,6 +81,66 @@ def _normalise_columns(frame):
     return frame.rename(columns=rename).fillna("")
 
 
+def _extract_embedded_images(uploaded_file):
+    """Extract actual photo bytes embedded in the Photos worksheet.
+
+    The Photos worksheet is authoritative because it contains every gallery image.
+    Profiles-sheet primary thumbnails are used only as a fallback for older exports.
+    """
+    uploaded_file.seek(0)
+    workbook = load_workbook(io.BytesIO(uploaded_file.getvalue()), data_only=True)
+    images_by_profile = {}
+
+    def add_images(worksheet, source_column=1, photo_number_column=3):
+        for image in getattr(worksheet, "_images", []):
+            try:
+                row_number = image.anchor._from.row + 1
+                source_url = _normalise_url(worksheet.cell(row=row_number, column=source_column).value)
+                if not source_url:
+                    continue
+                image_bytes = image._data()
+                if not image_bytes or len(image_bytes) > MAX_IMAGE_BYTES:
+                    continue
+                with PILImage.open(io.BytesIO(image_bytes)) as decoded:
+                    image_format = (decoded.format or "").upper()
+                    decoded.verify()
+                mime_by_format = {
+                    "JPEG": ("image/jpeg", "jpg"),
+                    "PNG": ("image/png", "png"),
+                    "GIF": ("image/gif", "gif"),
+                    "WEBP": ("image/webp", "webp"),
+                }
+                if image_format not in mime_by_format:
+                    continue
+                content_type, extension = mime_by_format[image_format]
+                digest = hashlib.sha256(image_bytes).hexdigest()
+                existing = images_by_profile.setdefault(source_url, [])
+                if any(item["sha256"] == digest for item in existing):
+                    continue
+                raw_number = worksheet.cell(row=row_number, column=photo_number_column).value
+                try:
+                    photo_number = int(raw_number)
+                except (TypeError, ValueError):
+                    photo_number = len(existing) + 1
+                existing.append({
+                    "bytes": image_bytes,
+                    "content_type": content_type,
+                    "filename": f"photo-{photo_number}.{extension}",
+                    "photo_number": photo_number,
+                    "sha256": digest,
+                })
+            except Exception:
+                # A damaged/unsupported embedded image must not prevent other rows importing.
+                continue
+
+    if "Photos" in workbook.sheetnames:
+        add_images(workbook["Photos"])
+    if not images_by_profile and "Profiles" in workbook.sheetnames:
+        # Column S (19) contains the primary profile image in current scraper exports.
+        add_images(workbook["Profiles"], source_column=1, photo_number_column=19)
+    return images_by_profile
+
+
 def _inspect_workbook(uploaded_file):
     uploaded_file.seek(0)
     try:
@@ -99,7 +165,9 @@ def _inspect_workbook(uploaded_file):
                 image = _normalise_url(photo.get("Image URL"))
                 if source and image and urlparse(image).scheme == "https":
                     photos_by_profile.setdefault(source, []).append(image)
-    return frame, book.sheet_names, photos_by_profile
+    embedded_images_by_profile = _extract_embedded_images(uploaded_file)
+    uploaded_file.seek(0)
+    return frame, book.sheet_names, photos_by_profile, embedded_images_by_profile
 
 
 def _profile_image_urls(row, photos_by_profile):
@@ -114,7 +182,7 @@ def _profile_image_urls(row, photos_by_profile):
     return valid[:MAX_IMAGES_PER_PROFILE]
 
 
-def _validate_rows(frame, photos_by_profile):
+def _validate_rows(frame, photos_by_profile, embedded_images_by_profile=None):
     checks = []
     seen_urls = set()
     for idx, row in frame.iterrows():
@@ -135,7 +203,7 @@ def _validate_rows(frame, photos_by_profile):
             "Name": name,
             "Phone number": str(row.get("Phone number", "")).strip(),
             "Source URL": source_url or str(row.get("Source URL", "")),
-            "Photos": len(_profile_image_urls(row, photos_by_profile)),
+            "Photos": len((embedded_images_by_profile or {}).get(source_url, [])) or len(_profile_image_urls(row, photos_by_profile)),
             "Validation": "Ready" if not issues else "; ".join(issues),
         })
     return pd.DataFrame(checks)
@@ -216,6 +284,50 @@ def _to_api_profile(row, photos_by_profile):
     }
 
 
+def _upload_embedded_images(endpoint, api_token, batch_id, embedded_images_by_profile):
+    """Upload embedded Excel photo bytes to NairobiSpot storage and return public URLs."""
+    image_endpoint = endpoint.rstrip("/") + "/images"
+    headers = {"x-nairobispot-import-key": api_token, "Accept": "application/json"}
+    uploaded_urls = {}
+    total = sum(len(items) for items in embedded_images_by_profile.values())
+    completed = 0
+    progress = st.progress(0.0, text="Preparing embedded photos...")
+    for source_url, images in embedded_images_by_profile.items():
+        uploaded_urls[source_url] = []
+        for image in images[:MAX_IMAGES_PER_PROFILE]:
+            files = {
+                "file": (
+                    image["filename"],
+                    image["bytes"],
+                    image["content_type"],
+                )
+            }
+            data = {
+                "batchId": batch_id,
+                "sourceUrl": source_url,
+                "photoNumber": str(image["photo_number"]),
+            }
+            response = requests.post(
+                image_endpoint,
+                headers=headers,
+                data=data,
+                files=files,
+                timeout=(15, 90),
+            )
+            if response.status_code in (401, 403):
+                raise PermissionError("NairobiSpot rejected the image upload key.")
+            response.raise_for_status()
+            result = response.json()
+            public_url = result.get("imageUrl")
+            if not result.get("ok") or not isinstance(public_url, str) or not public_url.startswith("https://"):
+                raise ValueError("NairobiSpot did not return a valid stored image URL.")
+            uploaded_urls[source_url].append(public_url)
+            completed += 1
+            progress.progress(completed / max(total, 1), text=f"Uploaded {completed} of {total} photos")
+    progress.empty()
+    return uploaded_urls
+
+
 def render_import_centre():
     st.divider()
     st.header("NairobiSpot Import Centre")
@@ -248,8 +360,8 @@ def render_import_centre():
         return
 
     try:
-        frame, sheet_names, photos_by_profile = _inspect_workbook(uploaded)
-        validation = _validate_rows(frame, photos_by_profile)
+        frame, sheet_names, photos_by_profile, embedded_images_by_profile = _inspect_workbook(uploaded)
+        validation = _validate_rows(frame, photos_by_profile, embedded_images_by_profile)
     except ValueError as exc:
         st.error(str(exc))
         return
@@ -276,6 +388,7 @@ def render_import_centre():
         "- City / town / county → County\n"
         "- Category and Services → Categories and Services Offered\n"
         "- Photo URLs and the Photos worksheet → Media image URLs\n"
+        "- Image URLs are retained only as source references; stored photo files are attached to staged records.\\n"
         "- Every imported record stays unpublished, unclaimed and unverified."
     )
 
@@ -293,10 +406,6 @@ def render_import_centre():
     )
 
     if st.button("Validate and import to NairobiSpot", type="primary", disabled=not can_submit):
-        profiles = [
-            _to_api_profile(row, photos_by_profile)
-            for _, row in frame.iterrows()
-        ]
         workbook_bytes = uploaded.getvalue()
         checksum = hashlib.sha256(workbook_bytes).hexdigest()
         batch_id = str(uuid.uuid5(uuid.NAMESPACE_URL, checksum))
@@ -314,8 +423,17 @@ def render_import_centre():
             "Idempotency-Key": checksum,
             "Accept": "application/json",
         }
-        with st.spinner("Sending mapped profile data securely to NairobiSpot..."):
+        with st.spinner("Uploading the actual embedded photos to NairobiSpot storage..."):
             try:
+                uploaded_photo_urls = _upload_embedded_images(
+                    endpoint, api_token, batch_id, embedded_images_by_profile
+                )
+                profiles = []
+                for _, row in frame.iterrows():
+                    # Never substitute source image URLs for the embedded file bytes.
+                    clean_row = row.copy()
+                    clean_row["Photo URLs"] = ""
+                    profiles.append(_to_api_profile(clean_row, uploaded_photo_urls))
                 response = requests.post(
                     endpoint,
                     headers=headers,
@@ -327,12 +445,14 @@ def render_import_centre():
                 else:
                     response.raise_for_status()
                     result = response.json()
-                    st.success("NairobiSpot accepted the staging import.")
+                    st.success(f"NairobiSpot accepted the staging import and stored {sum(len(items) for items in uploaded_photo_urls.values())} actual photos.")
                     st.json(result)
                     st.caption(
                         f"Batch ID: {batch_id}. Open Admin Dashboard → Manage Clients → "
                         "Scraped Profiles to review the imported records."
                     )
+            except PermissionError as exc:
+                st.error(str(exc))
             except requests.RequestException as exc:
                 st.error(f"Import request failed: {exc}")
             except ValueError as exc:
