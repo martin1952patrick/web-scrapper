@@ -1,4 +1,5 @@
-"""Focused, testable extraction helpers for profile pages and directory cards."""
+"""General-purpose, domain-agnostic extraction helpers for profile pages."""
+import json
 import re
 from urllib.parse import urljoin, urlparse
 
@@ -12,6 +13,23 @@ REJECT_IMAGE_CONTEXT = re.compile(
     r"banner|flag|social|love|heart|favo[u]?rite|like|reaction|emoji",
     re.I,
 )
+
+FIELD_ALIASES = {
+    "display_name": ("name", "profile name", "stage name", "full name"),
+    "age": ("age", "years old"),
+    "neighbourhood": ("location", "neighbourhood", "neighborhood", "area", "suburb", "locality"),
+    "estate_area": ("estate", "area", "neighbourhood", "neighborhood", "suburb"),
+    "city_county": ("city", "town", "county", "region", "state"),
+    "country": ("country",),
+    "phone": ("phone", "phone number", "mobile", "telephone", "contact number", "whatsapp"),
+    "category": ("category", "type"),
+    "availability": ("availability", "status", "working hours"),
+    "languages": ("languages", "language"),
+    "services": ("services", "service offered", "offers"),
+    "rating": ("rating", "public rating"),
+    "review_count": ("reviews", "review count", "ratings count"),
+    "description": ("description", "about", "bio", "profile description"),
+}
 
 
 def _node_text(node):
@@ -43,8 +61,114 @@ def _age_from_text(value, allow_bare_number=False):
     return ""
 
 
+def _walk_json(value):
+    if isinstance(value, dict):
+        yield value
+        for child in value.values():
+            yield from _walk_json(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _walk_json(child)
+
+
+def structured_profile_data(soup):
+    """Read common Schema.org/JSON-LD profile fields without assuming a domain."""
+    records = []
+    for script in soup.select("script[type='application/ld+json']"):
+        raw = script.string or script.get_text()
+        if not raw:
+            continue
+        try:
+            parsed = json.loads(raw.strip())
+        except (TypeError, ValueError):
+            continue
+        for item in _walk_json(parsed):
+            kind = item.get("@type", "")
+            kinds = kind if isinstance(kind, list) else [kind]
+            if any(str(k).lower() in {"person", "profilepage", "localbusiness", "organization"} for k in kinds) or any(
+                key in item for key in ("telephone", "address", "description", "age", "knowsLanguage", "makesOffer")
+            ):
+                records.append(item)
+
+    result = {}
+    for item in records:
+        for key in ("name", "age", "telephone", "description", "category", "image", "knowsLanguage", "availability", "ratingValue", "reviewCount"):
+            value = item.get(key)
+            if value and key not in result:
+                result[key] = value
+        address = item.get("address")
+        if isinstance(address, dict):
+            for source, target in (
+                ("addressLocality", "neighbourhood"),
+                ("addressRegion", "city_county"),
+                ("addressCountry", "country"),
+                ("streetAddress", "estate_area"),
+            ):
+                if address.get(source) and target not in result:
+                    result[target] = address[source]
+        elif isinstance(address, str) and address:
+            result.setdefault("neighbourhood", address)
+        if item.get("ratingValue") and "rating" not in result:
+            result["rating"] = item["ratingValue"]
+        if item.get("reviewCount") and "reviewCount" not in result:
+            result["reviewCount"] = item["reviewCount"]
+        offers = item.get("makesOffer") or item.get("offers")
+        if offers and "services" not in result:
+            result["services"] = offers
+    return result
+
+
+def _string_value(value):
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, list):
+        return "; ".join(filter(None, (_string_value(v) for v in value)))
+    if isinstance(value, dict):
+        for key in ("name", "value", "telephone", "url", "address"):
+            if value.get(key):
+                return _string_value(value[key])
+        return ""
+    return ""
+
+
+def extract_labeled_value(soup, field):
+    """Find values in definition lists, tables, and label/value sibling layouts."""
+    aliases = FIELD_ALIASES.get(field, (field,))
+    wanted = {re.sub(r"[^a-z0-9]+", " ", a.lower()).strip() for a in aliases}
+    for label in soup.select("dt, th, label, .label, [class*='label'], strong, b"):
+        label_text = re.sub(r"[^a-z0-9]+", " ", label.get_text(" ", strip=True).lower()).strip().rstrip(":")
+        if not label_text or not any(label_text == a or label_text.startswith(a + " ") for a in wanted):
+            continue
+        value = ""
+        if label.name == "dt":
+            sibling = label.find_next_sibling("dd")
+            value = sibling.get_text(" ", strip=True) if sibling else ""
+        elif label.name == "th":
+            sibling = label.find_next("td")
+            value = sibling.get_text(" ", strip=True) if sibling else ""
+        else:
+            sibling = label.find_next_sibling()
+            if sibling:
+                value = sibling.get_text(" ", strip=True)
+            if not value and label.parent:
+                parent_text = label.parent.get_text(" ", strip=True)
+                value = re.sub(re.escape(label.get_text(" ", strip=True)), "", parent_text, count=1).strip(" :-")
+        if value and len(value) <= 500:
+            return re.sub(r"\s+", " ", value).strip()
+
+    # Explicit inline forms such as "Age: 25" or "Location - Westlands".
+    visible = soup.get_text(" ", strip=True)
+    for alias in aliases:
+        match = re.search(r"(?i)(?:^|[\s|,;])" + re.escape(alias) + r"\s*[:\-]\s*([^|;,]{1,120})", visible)
+        if match:
+            return match.group(1).strip()
+    return ""
+
+
 def extract_age(soup_or_node, configured_selectors=None):
-    """Extract an explicitly stated adult age; never calculate age from a birth date."""
+    """Extract explicitly stated adult age; never calculate age from date of birth."""
     selectors = configured_selectors or AGE_SELECTORS
     for selector in selectors:
         try:
@@ -52,11 +176,18 @@ def extract_age(soup_or_node, configured_selectors=None):
         except Exception:
             continue
         for node in nodes:
-            value = _node_text(node)
-            age = _age_from_text(value, allow_bare_number=True)
+            age = _age_from_text(_node_text(node), allow_bare_number=True)
             if age:
                 return age
-    # Fall back only to explicit age-labelled wording in the visible text.
+    if hasattr(soup_or_node, "select"):
+        structured = structured_profile_data(soup_or_node)
+        age = _age_from_text(_string_value(structured.get("age")), allow_bare_number=True)
+        if age:
+            return age
+        labelled = extract_labeled_value(soup_or_node, "age")
+        age = _age_from_text(labelled, allow_bare_number=False)
+        if age:
+            return age
     try:
         text = soup_or_node.get_text(" ", strip=True)
     except Exception:
@@ -72,8 +203,7 @@ def _largest_srcset_url(srcset):
             continue
         score = 0
         if len(bits) > 1:
-            descriptor = bits[1].lower()
-            match = re.match(r"(\d+(?:\.\d+)?)(w|x)", descriptor)
+            match = re.match(r"(\d+(?:\.\d+)?)(w|x)", bits[1].lower())
             if match:
                 score = float(match.group(1)) * (1 if match.group(2) == "w" else 1000)
         candidates.append((score, bits[0]))
@@ -81,9 +211,8 @@ def _largest_srcset_url(srcset):
 
 
 def photo_urls(soup, page_url, configured_selectors=None, fallback_selectors=None):
-    """Return unique, likely profile-gallery image URLs; never use generic OG images."""
-    urls = []
-    selectors = []
+    """Return unique likely gallery image URLs; reject decorative and social images."""
+    urls, selectors = [], []
     for configured in (configured_selectors, fallback_selectors):
         candidates = [configured] if isinstance(configured, str) else (configured or [])
         for selector in candidates:
@@ -100,9 +229,10 @@ def photo_urls(soup, page_url, configured_selectors=None, fallback_selectors=Non
             raw = (
                 node.get("data-src") or node.get("data-lazy-src")
                 or node.get("data-original") or node.get("data-original-src")
-                or _largest_srcset_url(node.get("data-srcset") or node.get("srcset")) or node.get("src")
+                or node.get("data-lazy") or _largest_srcset_url(node.get("data-srcset") or node.get("srcset"))
+                or node.get("src")
             )
-            if not raw:
+            if not raw or str(raw).strip().lower().startswith(("data:", "javascript:")):
                 continue
             context = " ".join([
                 str(node.get("alt", "")), str(node.get("title", "")),
@@ -110,7 +240,7 @@ def photo_urls(soup, page_url, configured_selectors=None, fallback_selectors=Non
                 str(node.get("id", "")), str(raw),
             ])
             parent = node.parent
-            for _ in range(2):
+            for _ in range(3):
                 if parent is None or not getattr(parent, "attrs", None):
                     break
                 context += " " + str(parent.get("class", "")) + " " + str(parent.get("id", ""))
@@ -118,8 +248,7 @@ def photo_urls(soup, page_url, configured_selectors=None, fallback_selectors=Non
             if REJECT_IMAGE_CONTEXT.search(context):
                 continue
             try:
-                width = int(node.get("width") or 0)
-                height = int(node.get("height") or 0)
+                width, height = int(node.get("width") or 0), int(node.get("height") or 0)
                 if (width and width < 180) or (height and height < 180):
                     continue
             except (TypeError, ValueError):

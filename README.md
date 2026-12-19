@@ -62,6 +62,12 @@ streamlit run app.py
 
 Automatic discovery supports varied URL patterns, but no crawler can guarantee discovery on every site: JavaScript-only navigation and inaccessible pages require an authorised browser-based workflow. Test a small run and review the discovery report before processing the full 200.
 
+## General-purpose extraction strategy
+
+Extraction is intentionally domain-agnostic; the configured domain is used to scope crawling, not to select a hard-coded extraction implementation. For each profile field, the scraper applies the saved CSS selectors first, then checks common Schema.org JSON-LD profile data and explicit label/value layouts such as definition lists, tables, and labelled sibling elements. Age is accepted only when explicitly stated as an adult age; date of birth is never used to calculate age. Phone values from structured data and labelled fields still pass the same international validity and mobile-line checks.
+
+Photo extraction respects configured gallery selectors and common fallback gallery selectors. It supports lazy-loading attributes and the largest srcset candidate, while rejecting known decorative/social contexts, small declared images, non-image schemes, and duplicate URLs. Download-time image validation remains an additional check. No heuristic can identify every site's intended profile photo perfectly, so review a small sample and add selectors for unusual layouts.
+
 ## Output schema and photos
 
 The **Profiles** worksheet and CSV use this exact column order:
