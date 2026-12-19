@@ -2,6 +2,8 @@ import io
 import unittest
 
 import pandas as pd
+from openpyxl.drawing.image import Image as XLImage
+from PIL import Image as PILImage
 
 from nairobispot_import import (
     _inspect_workbook,
@@ -87,9 +89,13 @@ class NairobiSpotImportMappingTests(unittest.TestCase):
             "Photo number": 1,
             "Photo": "",
         }])
+        image_buffer = io.BytesIO()
+        PILImage.new("RGB", (8, 8), (20, 80, 140)).save(image_buffer, format="PNG")
+        image_bytes = image_buffer.getvalue()
         with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
             profiles.to_excel(writer, index=False, sheet_name="Profiles")
             photos.to_excel(writer, index=False, sheet_name="Photos")
+            writer.book["Photos"].add_image(XLImage(io.BytesIO(image_bytes)), "D2")
         buffer.seek(0)
         frame, sheets, photo_map, embedded = _inspect_workbook(buffer)
         self.assertIn("Profiles", sheets)
@@ -99,7 +105,9 @@ class NairobiSpotImportMappingTests(unittest.TestCase):
             photo_map["https://source.example/profile/3"],
             ["https://cdn.example/three.jpg"],
         )
-        self.assertEqual(embedded, {})
+        self.assertEqual(len(embedded["https://source.example/profile/3"]), 1)
+        self.assertEqual(embedded["https://source.example/profile/3"][0]["content_type"], "image/png")
+        self.assertEqual(embedded["https://source.example/profile/3"][0]["bytes"], image_bytes)
 
 
 if __name__ == "__main__":
