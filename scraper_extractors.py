@@ -260,6 +260,6 @@ def photo_urls(soup, page_url, configured_selectors=None, fallback_selectors=Non
             if parsed.path.lower().endswith((".svg", ".ico", ".gif")):
                 continue
             urls.append(image_url)
-        if urls:
-            break
+        # Inspect every configured and fallback selector. A first selector may
+        # match only the avatar/cover while later selectors contain the real gallery.
     return urls
