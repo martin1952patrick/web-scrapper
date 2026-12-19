@@ -409,15 +409,6 @@ def render_import_centre():
         workbook_bytes = uploaded.getvalue()
         checksum = hashlib.sha256(workbook_bytes).hexdigest()
         batch_id = str(uuid.uuid5(uuid.NAMESPACE_URL, checksum))
-        payload = {"batchId": batch_id, "profiles": profiles}
-        encoded_size = len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
-        if encoded_size > MAX_JSON_BYTES:
-            st.error(
-                "The mapped JSON payload is too large for one request. Split the workbook "
-                "into smaller batches or reduce the number of photo URLs per profile."
-            )
-            return
-
         headers = {
             "x-nairobispot-import-key": api_token,
             "Idempotency-Key": checksum,
@@ -434,6 +425,11 @@ def render_import_centre():
                     clean_row = row.copy()
                     clean_row["Photo URLs"] = ""
                     profiles.append(_to_api_profile(clean_row, uploaded_photo_urls))
+                payload = {"batchId": batch_id, "profiles": profiles}
+                encoded_size = len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+                if encoded_size > MAX_JSON_BYTES:
+                    st.error("The mapped profile data is too large for one request. Split the workbook into smaller batches.")
+                    return
                 response = requests.post(
                     endpoint,
                     headers=headers,
