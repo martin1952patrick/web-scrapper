@@ -357,7 +357,9 @@ def photo_urls(soup, page_url, configured_selectors=None, fallback_selectors=Non
     image_extensions = (".jpg", ".jpeg", ".png", ".webp", ".avif", ".bmp")
     for node in image_nodes:
         name = getattr(node, "name", "")
-        if name not in {"img", "source", "a"} and not node.get("style"):
+        if name not in {"img", "source", "a"} and not (
+            node.get("style") or node.get("data-browser-background")
+        ):
             continue
 
         candidates = []
@@ -367,7 +369,9 @@ def photo_urls(soup, page_url, configured_selectors=None, fallback_selectors=Non
             srcset = node.get("data-srcset") or node.get("srcset")
             if srcset:
                 candidates.append(_largest_srcset_url(srcset))
-            candidates.extend([node.get("data-src"), node.get("src")])
+            candidates.extend([
+                node.get("data-browser-current-src"), node.get("data-src"), node.get("src")
+            ])
         if name == "img":
             srcset = (
                 node.get("data-lazy-srcset") or node.get("data-original-srcset")
@@ -380,6 +384,7 @@ def photo_urls(soup, page_url, configured_selectors=None, fallback_selectors=Non
                     if source_set:
                         candidates.append(_largest_srcset_url(source_set))
             candidates.extend([
+                node.get("data-browser-current-src"),
                 node.get("data-full"), node.get("data-full-src"),
                 node.get("data-large"), node.get("data-large_image"),
                 node.get("data-zoom"), node.get("data-zoom-image"),
@@ -398,7 +403,10 @@ def photo_urls(soup, page_url, configured_selectors=None, fallback_selectors=Non
                     candidates.insert(0, linked)
 
         # CSS background galleries and data-background lazy-load conventions.
-        for attr in ("data-background", "data-background-image", "data-bg", "data-image"):
+        for attr in (
+            "data-browser-background", "data-background", "data-background-image",
+            "data-bg", "data-image"
+        ):
             if node.get(attr):
                 candidates.insert(0, node.get(attr))
         style = str(node.get("style") or "")

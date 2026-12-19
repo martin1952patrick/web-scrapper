@@ -192,6 +192,29 @@ class ProfileExtractionTests(unittest.TestCase):
             ["https://example.com/large.jpg"],
         )
 
+
+    def test_uses_browser_resolved_current_src_for_lazy_gallery(self):
+        soup = BeautifulSoup(
+            '<div class="profile-gallery"><img src="data:image/gif;base64,AAAA" '
+            'data-browser-current-src="https://cdn.example.com/photos/full-image.jpg"></div>',
+            "html.parser",
+        )
+        self.assertEqual(
+            photo_urls(soup, "https://example.com/profile/1"),
+            ["https://cdn.example.com/photos/full-image.jpg"],
+        )
+
+    def test_uses_browser_computed_background_for_gallery_container(self):
+        soup = BeautifulSoup(
+            '<div class="profile-gallery" '
+            'data-browser-background="https://cdn.example.com/photos/background.webp"></div>',
+            "html.parser",
+        )
+        self.assertEqual(
+            photo_urls(soup, "https://example.com/profile/1"),
+            ["https://cdn.example.com/photos/background.webp"],
+        )
+
     def test_extracts_age_from_schema_json_ld(self):
         soup = BeautifulSoup(
             '<script type="application/ld+json">{"@type":"Person","name":"A","age":29}</script>',
