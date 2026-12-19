@@ -92,7 +92,7 @@ def structured_profile_data(soup):
 
     result = {}
     for item in records:
-        for key in ("name", "age", "telephone", "description", "category", "image", "knowsLanguage"):
+        for key in ("name", "age", "telephone", "description", "category", "image", "knowsLanguage", "availability", "ratingValue", "reviewCount"):
             value = item.get(key)
             if value and key not in result:
                 result[key] = value
