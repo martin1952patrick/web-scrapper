@@ -151,6 +151,21 @@ def _to_api_profile(row, photos_by_profile):
     image_urls = _profile_image_urls(row, photos_by_profile)
 
     # These keys intentionally match NairobiSpot's ClientProfile interface.
+    category_choice = next(
+        (value for value in category if value in {"Female", "Male", "Gay", "Transgender"}),
+        None,
+    )
+    availability = str(row.get("Availability", "")).strip()
+    working_availability = availability if availability in {"Mon - Fri", "Weekend Only", "24/7"} else None
+    try:
+        rating = float(row.get("Public rating")) if str(row.get("Public rating", "")).strip() else None
+    except (TypeError, ValueError):
+        rating = None
+    try:
+        review_count = int(float(row.get("Review count"))) if str(row.get("Review count", "")).strip() else None
+    except (TypeError, ValueError):
+        review_count = None
+
     profile_data = {
         "name": name,
         "businessName": name,
@@ -164,13 +179,20 @@ def _to_api_profile(row, photos_by_profile):
         "subLocation": str(row.get("Sub-location", "")).strip(),
         "description": " | ".join(
             part for part in [
-                str(row.get("Availability", "")).strip(),
+                availability,
                 "Languages: " + ", ".join(languages) if languages else "",
                 "Services: " + ", ".join(services) if services else "",
             ] if part
         ),
+        "category": category_choice,
         "categories": category,
+        "workingAvailability": working_availability,
+        "availability": availability,
+        "languages": languages,
         "servicesOffered": services,
+        "rating": rating,
+        "reviewCount": review_count,
+        "videoAvailable": str(row.get("Video available (yes/no)", "")).strip().lower() == "yes",
         "media": [
             {"id": f"scraped-{index + 1}", "type": "image", "url": url, "alt": name}
             for index, url in enumerate(image_urls)
