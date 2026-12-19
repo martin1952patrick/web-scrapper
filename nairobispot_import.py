@@ -25,7 +25,7 @@ MAX_IMAGE_BYTES = 2 * 1024 * 1024
 
 REQUIRED_COLUMNS = ["Source URL", "Name"]
 PREVIEW_COLUMNS = [
-    "Source URL", "Name", "Phone number", "Category", "Sub-location",
+    "Source URL", "Name", "Age", "Phone number", "Category", "Sub-location",
     "Estate / area", "City / town / county", "Country", "Services",
     "Photo count", "Photo URLs", "Extraction status",
 ]
@@ -215,6 +215,11 @@ def _to_api_profile(row, photos_by_profile):
     source_url = _normalise_url(row.get("Source URL", ""))
     name = str(row.get("Name", "")).strip()
     phone = str(row.get("Phone number", "")).strip()
+    try:
+        parsed_age = int(float(str(row.get("Age", "")).strip()))
+        age = parsed_age if 18 <= parsed_age <= 99 else None
+    except (TypeError, ValueError):
+        age = None
     category = _split_values(row.get("Category", ""))
     services = _split_values(row.get("Services", ""))
     languages = _split_values(row.get("Languages", ""))
@@ -240,6 +245,7 @@ def _to_api_profile(row, photos_by_profile):
         "name": name,
         "businessName": name,
         "phone": phone,
+        "age": age,
         "email": "",
         "county": str(row.get("City / town / county", "")).strip(),
         "road": "",
