@@ -92,7 +92,7 @@ PROFILE_COLUMNS = [
 ]
 PHOTO_SELECTORS = [".profile-gallery img", ".listing-gallery img", ".profile-photos img", ".escort-gallery img", ".gallery img", ".profile-photo img", ".profile-image img", "img.profile-photo", "img.profile-image", "[itemprop='image']"]
 MAX_PHOTOS_PER_PROFILE = 10
-MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_IMAGE_BYTES = 15 * 1024 * 1024
 MAX_WORKBOOK_IMAGE_BYTES = 100 * 1024 * 1024
 DEFAULT_CONFIG = {
     "domain": "example.com",
@@ -401,8 +401,8 @@ def download_profile_photos(url, html, config, session, robots_cache, remaining_
             try:
                 with PILImage.open(io.BytesIO(data)) as im:
                     im.seek(0)
-                    if im.width < 180 or im.height < 180:
-                        report(image_url, "Skipped - image too small", f"Actual image dimensions are {im.width}x{im.height}; minimum is 180x180.")
+                    if im.width < 100 or im.height < 100:
+                        report(image_url, "Skipped - image too small", f"Actual image dimensions are {im.width}x{im.height}; minimum is 100x100.")
                         continue
                     normalized = im.convert("RGB")
                     image_buffer = io.BytesIO()
