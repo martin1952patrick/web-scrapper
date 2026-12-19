@@ -202,6 +202,14 @@ def extract_one_mobile_phone(soup, configured_selectors, country_value, fallback
             if value and value not in values:
                 values.append(value)
 
+    # Structured data and explicit label/value layouts are common alternatives
+    # to tel: links and CSS phone classes across otherwise unrelated websites.
+    structured_phone = _string_value(structured_profile_data(soup).get("telephone"))
+    labelled_phone = extract_labeled_value(soup, "phone")
+    for extra in (structured_phone, labelled_phone):
+        if extra and extra not in values:
+            values.append(extra)
+
     for value in values:
         try:
             for match in phonenumbers.PhoneNumberMatcher(value, region):
