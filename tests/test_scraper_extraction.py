@@ -38,6 +38,16 @@ class ProfileExtractionTests(unittest.TestCase):
             ["https://nai-raha.com/profile.jpg"],
         )
 
+    def test_skips_small_decorative_images(self):
+        soup = BeautifulSoup(
+            "<div class='gallery'><img src='/tiny.png' width='32' height='32'></div>",
+            "html.parser",
+        )
+        self.assertEqual(
+            photo_urls(soup, "https://example.com/p/1", fallback_selectors=[".gallery img"]),
+            [],
+        )
+
     def test_uses_largest_srcset_variant(self):
         soup = BeautifulSoup(
             "<div class='gallery'><img srcset='/small.jpg 320w, /large.jpg 1200w' width='600' height='800'></div>",
