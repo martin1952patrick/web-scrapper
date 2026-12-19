@@ -314,13 +314,33 @@ def photo_urls(soup, page_url, configured_selectors=None, fallback_selectors=Non
         for node in nodes:
             if getattr(node, "name", "") != "img":
                 continue
-            raw = (
-                node.get("data-src") or node.get("data-lazy-src")
-                or node.get("data-original") or node.get("data-original-src")
-                or node.get("data-lazy") or _largest_srcset_url(node.get("data-srcset") or node.get("srcset"))
-                or node.get("src")
+            # Sites commonly lazy-load full-size images into nonstandard attributes.
+            # Prefer the highest-resolution source and only fall back to the rendered src.
+            srcset = (
+                node.get("data-lazy-srcset") or node.get("data-original-srcset")
+                or node.get("data-srcset") or node.get("srcset")
             )
-            if not raw or str(raw).strip().lower().startswith(("data:", "javascript:")):
+            candidates = [
+                node.get("data-full"), node.get("data-large_image"),
+                node.get("data-zoom-image"), node.get("data-original"),
+                node.get("data-original-src"), node.get("data-lazy-src"),
+                node.get("data-src"), node.get("data-lazy"),
+                _largest_srcset_url(srcset) if srcset else "",
+                node.get("src"),
+            ]
+            # A gallery thumbnail is often wrapped in a link to its original file.
+            anchor = node.find_parent("a", href=True)
+            if anchor:
+                linked = str(anchor.get("href") or "").strip()
+                linked_path = urlparse(urljoin(page_url, linked)).path.lower()
+                if linked_path.endswith((".jpg", ".jpeg", ".png", ".webp", ".avif")):
+                    candidates.insert(0, linked)
+            raw = next(
+                (str(candidate).strip() for candidate in candidates
+                 if candidate and not str(candidate).strip().lower().startswith(("data:", "javascript:"))),
+                "",
+            )
+            if not raw:
                 continue
             context = " ".join([
                 str(node.get("alt", "")), str(node.get("title", "")),
@@ -335,12 +355,9 @@ def photo_urls(soup, page_url, configured_selectors=None, fallback_selectors=Non
                 parent = parent.parent
             if REJECT_IMAGE_CONTEXT.search(context):
                 continue
-            try:
-                width, height = int(node.get("width") or 0), int(node.get("height") or 0)
-                if (width and width < 180) or (height and height < 180):
-                    continue
-            except (TypeError, ValueError):
-                continue
+            # Do not reject based on HTML width/height: responsive thumbnails can
+            # point to a full-resolution original. Actual downloaded pixel dimensions
+            # are validated by Pillow in download_profile_photos().
             image_url = urljoin(page_url, str(raw).strip())
             parsed = urlparse(image_url)
             if parsed.scheme not in {"http", "https"} or image_url in urls:
@@ -351,3 +368,4 @@ def photo_urls(soup, page_url, configured_selectors=None, fallback_selectors=Non
         # Inspect every configured and fallback selector. A first selector may
         # match only the avatar/cover while later selectors contain the real gallery.
     return urls
+
