@@ -854,6 +854,15 @@ st.warning(
     "You are responsible for complying with applicable privacy law and the site's terms. The scraper does not log in, bypass CAPTCHAs, paywalls, access controls, or robots.txt."
 )
 
+# Keep the NairobiSpot workbook uploader visible on every app rerun,
+# independently of whether a scraping job has been started or completed.
+from nairobispot_import import render_import_centre
+
+render_import_centre()
+
+st.divider()
+st.header("Website scraper")
+
 configs = load_configs()
 config_names = list(configs)
 mode = st.radio("Configuration", ["Use saved website", "Add / edit website"], horizontal=True)
@@ -940,7 +949,8 @@ if run:
     discovery_status = st.empty()
 
     def update_discovery(stats, found, page_limit, profile_limit):
-        discovery_progress.progress(min(stats["pages_fetched"] / page_limit, 1.0))
+        # Track discovered profiles so found X/Y reaching its target fills the bar.
+        discovery_progress.progress(min(max(found / max(profile_limit, 1), 0.0), 1.0))
         discovery_status.write(
             f"Discovery: fetched {stats['pages_fetched']} pages; examined {stats['links_examined']} links; "
             f"found {found}/{profile_limit} profile URLs."
@@ -1092,8 +1102,3 @@ if run:
     st.download_button("Download profiles CSV", data=output.to_csv(index=False).encode("utf-8-sig"), file_name=f"{safe}_profiles.csv", mime="text/csv")
     st.download_button("Download discovery diagnostics CSV", data=diagnostics.to_csv(index=False).encode("utf-8-sig"), file_name=f"{safe}_discovery_diagnostics.csv", mime="text/csv")
 
-
-# NairobiSpot Option C import workflow (kept separate from the scraper pipeline).
-from nairobispot_import import render_import_centre
-
-render_import_centre()
