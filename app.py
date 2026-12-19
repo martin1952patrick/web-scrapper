@@ -21,7 +21,7 @@ from bs4 import BeautifulSoup
 from openpyxl.drawing.image import Image as XLImage
 from openpyxl.utils import get_column_letter
 from PIL import Image as PILImage
-from scraper_extractors import extract_age, extract_labeled_value, photo_urls, structured_profile_data, _string_value, clean_location_value, extract_location_value, normalize_country_value, normalize_review_count
+from scraper_extractors import extract_age, extract_labeled_value, photo_urls, structured_profile_data, _string_value, clean_location_value, extract_location_value, normalize_country_value, normalize_review_count, transfer_browser_cookies
 
 # OCR is optional: if the system Tesseract executable is not installed, images
 # are left untouched rather than being blurred, cropped, or aggressively edited.
@@ -545,10 +545,11 @@ def fetch_html(url, session, use_browser=False):
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=True)
             try:
-                page = browser.new_page(
+                context = browser.new_context(
                     user_agent=USER_AGENT,
                     viewport={"width": 1440, "height": 1200},
                 )
+                page = context.new_page()
                 # Allow the browser to load gallery images normally. Some gallery
                 # scripts only create/populate their slides after image load events.
                 # The scraper still downloads the final image bytes separately via
@@ -566,6 +567,11 @@ def fetch_html(url, session, use_browser=False):
                     window.scrollTo(0, 0);
                 }""")
                 page.wait_for_timeout(1500)
+                # The browser may have obtained CDN/session cookies while loading the
+                # gallery. Reuse those cookies for the requests-based image downloader;
+                # otherwise a gallery visible in Chromium can still return 401/403 when
+                # the same image URL is fetched by requests.
+                transfer_browser_cookies(context.cookies(), session.cookies)
                 # currentSrc is the browser's resolved URL after responsive-image
                 # selection and lazy loading. Persist it into the DOM so BeautifulSoup
                 # can discover it even when the original src is a placeholder.
