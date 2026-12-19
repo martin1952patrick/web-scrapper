@@ -15,7 +15,7 @@ from bs4 import BeautifulSoup
 from openpyxl.drawing.image import Image as XLImage
 from openpyxl.utils import get_column_letter
 from PIL import Image as PILImage
-from scraper_extractors import extract_age, photo_urls
+from scraper_extractors import extract_age, extract_labeled_value, photo_urls, structured_profile_data, _string_value
 
 # OCR is optional: if the system Tesseract executable is not installed, images
 # are left untouched rather than being blurred, cropped, or aggressively edited.
@@ -393,10 +393,17 @@ def download_profile_photos(url, html, config, session, robots_cache, remaining_
 def extract_profile(url, html, config, fetch_method, photo_count, fallback_age=""):
     soup = BeautifulSoup(html, "html.parser")
     configured = config.get("fields", {}) if isinstance(config.get("fields"), dict) else {}
+    structured = structured_profile_data(soup)
     result = {column: "" for column in PROFILE_COLUMNS}
     result["Source URL"] = url
     result["Fetched at (UTC)"] = now_utc()
     values_found = 0
+    structured_keys = {
+        "display_name": "name", "age": "age", "neighbourhood": "neighbourhood",
+        "estate_area": "estate_area", "city_county": "city_county", "country": "country",
+        "category": "category", "availability": "availability", "languages": "knowsLanguage",
+        "services": "services", "rating": "rating", "review_count": "reviewCount",
+    }
     for key, label in FIELD_LABELS.items():
         if key == "age":
             vals = extract_age(soup, configured.get(key) or DEFAULT_FIELDS[key]) or str(fallback_age or "")
@@ -408,6 +415,11 @@ def extract_profile(url, html, config, fetch_method, photo_count, fallback_age="
             )
         else:
             vals = _text_values(soup, configured.get(key) or DEFAULT_FIELDS[key])
+            if not vals:
+                structured_value = structured.get(structured_keys.get(key, key))
+                vals = _string_value(structured_value)
+            if not vals:
+                vals = extract_labeled_value(soup, key)
         result[label] = vals
         if vals:
             values_found += 1
@@ -416,7 +428,6 @@ def extract_profile(url, html, config, fetch_method, photo_count, fallback_age="
     result["Video available (yes/no)"] = "Yes" if any(
         soup.select_one(selector) for selector in ["video", "iframe[src*='youtube']", "iframe[src*='vimeo']"]
     ) else "No"
-    # A successfully loaded page with no gallery is still a valid zero-photo observation.
     if values_found >= 8:
         result["Extraction status"] = "OK"
     elif values_found:
