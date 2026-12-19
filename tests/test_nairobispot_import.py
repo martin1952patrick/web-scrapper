@@ -8,6 +8,7 @@ from nairobispot_import import (
     _profile_image_urls,
     _to_api_profile,
     _validate_rows,
+    _extract_embedded_images,
 )
 
 
@@ -90,7 +91,7 @@ class NairobiSpotImportMappingTests(unittest.TestCase):
             profiles.to_excel(writer, index=False, sheet_name="Profiles")
             photos.to_excel(writer, index=False, sheet_name="Photos")
         buffer.seek(0)
-        frame, sheets, photo_map = _inspect_workbook(buffer)
+        frame, sheets, photo_map, embedded = _inspect_workbook(buffer)
         self.assertIn("Profiles", sheets)
         self.assertIn("Photos", sheets)
         self.assertEqual(frame.iloc[0]["Name"], "Three")
@@ -98,6 +99,7 @@ class NairobiSpotImportMappingTests(unittest.TestCase):
             photo_map["https://source.example/profile/3"],
             ["https://cdn.example/three.jpg"],
         )
+        self.assertEqual(embedded, {})
 
 
 if __name__ == "__main__":
