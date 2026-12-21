@@ -459,3 +459,31 @@ def photo_urls(soup, page_url, configured_selectors=None, fallback_selectors=Non
         urls.append(image_url)
 
     return urls
+
+
+
+def extract_nairobiraha_profile_name(soup, structured=None):
+    """Extract the profile's own name on Nairobi Raha before generic site headings."""
+    # The explicit visible field is authoritative (e.g. "Name: Hamisa Spa").
+    labelled = extract_labeled_value(soup, "display_name")
+    if labelled:
+        return re.sub(r"\\s+", " ", labelled).strip(" :-")
+
+    structured = structured or structured_profile_data(soup)
+    structured_name = _string_value(structured.get("name"))
+    if structured_name:
+        return re.sub(r"\\s+", " ", structured_name).strip(" :-")
+
+    # Only profile-specific heading selectors are considered here. Deliberately
+    # exclude document title and broad/global headings that may contain SEO copy.
+    for selector in (
+        ".profile-name", ".author-name", ".entry-title", ".profile-title",
+        "[itemprop='name']", "main h1", "article h1",
+    ):
+        for node in soup.select(selector):
+            value = re.sub(r"\\s+", " ", node.get_text(" ", strip=True)).strip(" :-")
+            if value and len(value) <= 100 and not re.search(
+                r"escorts?|directory|call girls|kenya #", value, re.I
+            ):
+                return value
+    return ""
