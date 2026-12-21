@@ -65,6 +65,25 @@ class NairobiSpotImportMappingTests(unittest.TestCase):
             ["https://cdn.example/primary.jpg", "https://cdn.example/gallery.jpg"],
         )
 
+    def test_limits_imported_profile_photos_to_three(self):
+        row = {
+            "Source URL": "https://source.example/profile/limit",
+            "Photo URLs": "",
+        }
+        photo_map = {
+            row["Source URL"]: [
+                "https://cdn.example/1.jpg",
+                "https://cdn.example/2.jpg",
+                "https://cdn.example/3.jpg",
+                "https://cdn.example/4.jpg",
+                "https://cdn.example/5.jpg",
+            ]
+        }
+        self.assertEqual(
+            _profile_image_urls(row, photo_map),
+            photo_map[row["Source URL"]][:3],
+        )
+
     def test_stored_photo_urls_are_used_for_profile_media(self):
         row = {
             "Source URL": "https://source.example/profile/4",
