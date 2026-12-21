@@ -91,7 +91,7 @@ PROFILE_COLUMNS = [
     "Video available (yes/no)", "Photos", "Photo URLs",
 ]
 PHOTO_SELECTORS = [".profile-gallery img", ".listing-gallery img", ".profile-photos img", ".escort-gallery img", ".gallery img", ".profile-photo img", ".profile-image img", "img.profile-photo", "img.profile-image", "[itemprop='image']"]
-MAX_PHOTOS_PER_PROFILE = 10
+MAX_PHOTOS_PER_PROFILE = 3
 MAX_IMAGE_BYTES = 15 * 1024 * 1024
 MAX_WORKBOOK_IMAGE_BYTES = 100 * 1024 * 1024
 DEFAULT_CONFIG = {
@@ -1120,7 +1120,7 @@ if run:
     if config.get("remove_owned_watermarks", False):
         processed = sum("processed" in photo.get("Watermark processing", "") for photo in all_photos)
         st.caption(f"Owned-watermark processing: {processed} image(s) had confident watermark matches; all other images were kept unchanged.")
-    st.caption("Age is extracted from explicit age fields or age-labelled text, with a directory-card fallback. Individual routes such as /each-escort/ are recognised as profile pages. One verified mobile number maximum is recorded per profile. Only validated profile/gallery photographs are embedded; generic social images, icons and placeholders are excluded. Photos are deduplicated within each profile, not across different profiles; downloads are limited to 10 images per profile, 5 MB per image and 100 MB total per workbook.")
+    st.caption("Age is extracted from explicit age fields or age-labelled text, with a directory-card fallback. Individual routes such as /each-escort/ are recognised as profile pages. One verified mobile number maximum is recorded per profile. Only validated profile/gallery photographs are embedded; generic social images, icons and placeholders are excluded. Photos are deduplicated within each profile, not across different profiles; downloads are limited to 3 images per profile, 5 MB per image and 100 MB total per workbook.")
     safe = re.sub(r"[^a-zA-Z0-9_-]+", "_", config_name)
     st.download_button("Download Excel report (photos in the Photos column)", data=export_excel(output, diagnostics, all_photos), file_name=f"{safe}_profile_research.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     st.download_button("Download profiles CSV", data=output.to_csv(index=False).encode("utf-8-sig"), file_name=f"{safe}_profiles.csv", mime="text/csv")
