@@ -19,7 +19,7 @@ from PIL import Image as PILImage
 
 DEFAULT_IMPORT_ENDPOINT = "https://nairobispot.com/api/admin/import/scraped-profiles"
 MAX_PROFILES = 200
-MAX_IMAGES_PER_PROFILE = 12
+MAX_IMAGES_PER_PROFILE = 3
 MAX_JSON_BYTES = 2_800_000
 MAX_IMAGE_BYTES = 15 * 1024 * 1024
 
