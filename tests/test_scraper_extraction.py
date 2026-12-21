@@ -263,3 +263,29 @@ if __name__ == "__main__":
     unittest.main()
 
 
+
+
+class NairobiRahaExtractionTests(unittest.TestCase):
+    def test_explicit_name_label_beats_generic_seo_title_and_heading(self):
+        from scraper_extractors import extract_nairobiraha_profile_name
+        soup = BeautifulSoup(
+            "<title>Kenya #1 Nairobi Escorts directory</title>"
+            "<h1>Nairobi Escorts Directory</h1>"
+            "<section><strong>Name:</strong><span>Hamisa Spa</span></section>",
+            "html.parser",
+        )
+        self.assertEqual(extract_nairobiraha_profile_name(soup), "Hamisa Spa")
+
+    def test_structured_name_is_used_before_profile_heading(self):
+        from scraper_extractors import extract_nairobiraha_profile_name
+        soup = BeautifulSoup(
+            '<script type="application/ld+json">{"@type":"Person","name":"Hamisa Spa"}</script>'
+            "<main><h1>Generic directory heading</h1></main>",
+            "html.parser",
+        )
+        self.assertEqual(extract_nairobiraha_profile_name(soup), "Hamisa Spa")
+
+    def test_profile_specific_heading_is_fallback(self):
+        from scraper_extractors import extract_nairobiraha_profile_name
+        soup = BeautifulSoup("<article><h1>Hamisa Spa</h1></article>", "html.parser")
+        self.assertEqual(extract_nairobiraha_profile_name(soup), "Hamisa Spa")
