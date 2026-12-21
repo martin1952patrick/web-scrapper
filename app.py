@@ -91,7 +91,7 @@ PROFILE_COLUMNS = [
     "Video available (yes/no)", "Photos", "Photo URLs",
 ]
 PHOTO_SELECTORS = [".profile-gallery img", ".listing-gallery img", ".profile-photos img", ".escort-gallery img", ".gallery img", ".profile-photo img", ".profile-image img", "img.profile-photo", "img.profile-image", "[itemprop='image']"]
-MAX_PHOTOS_PER_PROFILE = 3
+MAX_PHOTOS_PER_PROFILE = None  # No per-profile cap; workbook byte budget remains the safety limit.
 MAX_IMAGE_BYTES = 15 * 1024 * 1024
 MAX_WORKBOOK_IMAGE_BYTES = 100 * 1024 * 1024
 DEFAULT_CONFIG = {
@@ -354,10 +354,15 @@ def download_profile_photos(url, html, config, session, robots_cache, remaining_
             })
 
     if not urls:
+        report("", "No source gallery images found", "Neither static HTML nor the supplied HTML contained an eligible gallery image URL. Browser discovery is also run separately.")
+        return downloaded, 0
+
+    # Each discovered candidate is attempted; failures are recorded individually.
+    if not urls:
         report("", "No gallery candidates", "No configured/fallback gallery image selector matched an image URL.")
         return downloaded, 0
 
-    for image_url in urls[:MAX_PHOTOS_PER_PROFILE]:
+    for image_url in urls:
         if total_bytes >= workbook_limit:
             report(image_url, "Workbook limit reached", "The remaining workbook image-byte allowance is exhausted.")
             break
@@ -457,7 +462,11 @@ def extract_profile(url, html, config, fetch_method, photo_count, fallback_age="
         "services": "services", "rating": "rating", "review_count": "reviewCount",
     }
     for key, label in FIELD_LABELS.items():
-        if key == "age":
+        if key == "display_name" and host_for(url) == "www.nairobiraha.co.ke":
+            # Nairobi Raha profile pages expose the authoritative name as a
+            # visible "Name:" field. Prefer it over site-wide SEO headings.
+            vals = extract_nairobiraha_profile_name(soup, structured)
+        elif key == "age":
             vals = extract_age(soup, configured.get(key) or DEFAULT_FIELDS[key]) or str(fallback_age or "")
         elif key == "phone":
             vals = extract_one_mobile_phone(
@@ -1032,12 +1041,9 @@ if run:
                     diagnostics=profile_diagnostics,
                 )
 
-                # Static HTML often contains the profile details but not the gallery:
-                # many themes inject images after JavaScript runs or after scrolling.
-                # Render only when the ordinary request path found no usable photos.
-                if not profile_photos and not any(
-                    item.get("Result") == "Skipped by robots.txt" for item in profile_diagnostics
-                ):
+                # Always inspect a rendered page as well: a static page can contain
+                # some photos while JavaScript adds further lazy-loaded gallery items.
+                if not any(item.get("Result") == "Skipped by robots.txt" for item in profile_diagnostics):
                     try:
                         rendered_html, rendered_method = fetch_html(url, session, True)
                         rendered_candidates = _photo_urls(
@@ -1046,29 +1052,37 @@ if run:
                             (config.get("fields", {}) or {}).get("photos"),
                         )
                         if rendered_candidates:
+                            # Feed browser-resolved currentSrc/original URLs through the
+                            # same validated downloader. Existing images are deduplicated.
+                            rendered_gallery = BeautifulSoup("<div class='profile-gallery'></div>", "html.parser")
+                            gallery = rendered_gallery.div
+                            for image_url in rendered_candidates:
+                                image = rendered_gallery.new_tag("img", src=image_url)
+                                gallery.append(image)
                             rendered_diagnostics = []
                             rendered_photos, rendered_count = download_profile_photos(
-                                url, rendered_html, config, session, robots_cache,
-                                MAX_WORKBOOK_IMAGE_BYTES - total_photo_bytes,
+                                url, str(rendered_gallery), config, session, robots_cache,
+                                MAX_WORKBOOK_IMAGE_BYTES - total_photo_bytes -
+                                sum(len(photo["Image bytes"]) for photo in profile_photos),
                                 remove_watermarks=bool(config.get("remove_owned_watermarks", False)),
                                 watermark_terms=config.get("owned_watermark_terms", []),
                                 seen_image_hashes=seen_image_hashes,
                                 diagnostics=rendered_diagnostics,
                             )
                             profile_diagnostics.extend(rendered_diagnostics)
-                            if rendered_photos:
-                                html, method = rendered_html, rendered_method
-                                profile_photos, gallery_photo_count = rendered_photos, rendered_count
+                            profile_photos.extend(rendered_photos)
+                            gallery_photo_count = len(profile_photos)
+                            html, method = rendered_html, rendered_method
                         else:
                             profile_diagnostics.append({
                                 "Profile URL": url, "Image URL": "",
                                 "Result": "No gallery candidates after JavaScript render",
-                                "Reason": "The rendered page still contained no images in recognised profile/gallery containers.",
+                                "Reason": "Browser rendering completed, but no accessible profile/gallery image URLs were found.",
                             })
                     except Exception as browser_exc:
                         profile_diagnostics.append({
                             "Profile URL": url, "Image URL": "",
-                            "Result": "JavaScript render unavailable/failed",
+                            "Result": "Browser discovery failed",
                             "Reason": str(browser_exc)[:300],
                         })
 
@@ -1120,7 +1134,7 @@ if run:
     if config.get("remove_owned_watermarks", False):
         processed = sum("processed" in photo.get("Watermark processing", "") for photo in all_photos)
         st.caption(f"Owned-watermark processing: {processed} image(s) had confident watermark matches; all other images were kept unchanged.")
-    st.caption("Age is extracted from explicit age fields or age-labelled text, with a directory-card fallback. Individual routes such as /each-escort/ are recognised as profile pages. One verified mobile number maximum is recorded per profile. Only validated profile/gallery photographs are embedded; generic social images, icons and placeholders are excluded. Photos are deduplicated within each profile, not across different profiles; downloads are limited to 3 images per profile, 5 MB per image and 100 MB total per workbook.")
+    st.caption("Age is extracted from explicit age fields or age-labelled text, with a directory-card fallback. Individual routes such as /each-escort/ are recognised as profile pages. One verified mobile number maximum is recorded per profile. Only validated profile/gallery photographs are embedded; generic social images, icons and placeholders are excluded. Photos are deduplicated within each profile, not across different profiles; there is no per-profile image-count cap; downloads remain subject to the 15 MB per-image and 100 MB total workbook safety limits.")
     safe = re.sub(r"[^a-zA-Z0-9_-]+", "_", config_name)
     st.download_button("Download Excel report (photos in the Photos column)", data=export_excel(output, diagnostics, all_photos), file_name=f"{safe}_profile_research.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     st.download_button("Download profiles CSV", data=output.to_csv(index=False).encode("utf-8-sig"), file_name=f"{safe}_profiles.csv", mime="text/csv")
