@@ -462,7 +462,7 @@ def extract_profile(url, html, config, fetch_method, photo_count, fallback_age="
         "services": "services", "rating": "rating", "review_count": "reviewCount",
     }
     for key, label in FIELD_LABELS.items():
-        if key == "display_name" and host_for(url) == "www.nairobiraha.co.ke":
+        if key == "display_name" and host_for(url).removeprefix("www.") == "nairobiraha.co.ke":
             # Nairobi Raha profile pages expose the authoritative name as a
             # visible "Name:" field. Prefer it over site-wide SEO headings.
             vals = extract_nairobiraha_profile_name(soup, structured)
@@ -1096,6 +1096,11 @@ if run:
                 profile_row["Photo URLs"] = "; ".join(photo["Image URL"] for photo in profile_photos)
                 rows.append(profile_row)
             except Exception as exc:
+                photo_diagnostics.append({
+                    "Profile URL": url, "Image URL": "",
+                    "Result": "Profile scraper failure",
+                    "Reason": str(exc)[:300],
+                })
                 row = {column: "" for column in PROFILE_COLUMNS}
                 row.update({"Source URL": url, "Fetched at (UTC)": now_utc(), "Extraction status": "Fetch error", "Photo count": 0, "Video available (yes/no)": "No"})
                 rows.append(row)
